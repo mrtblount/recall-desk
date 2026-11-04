@@ -41,3 +41,6 @@ coverage/
 
 # private operating brief for the coding agent (kept out of the public repo)
 .claude/handoff-prompt.md
+
+# vercel cli project link (infra/apex-redirect)
+.vercel/
