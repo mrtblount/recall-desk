@@ -4,7 +4,7 @@
 
 Built solo for the [Convex All Gas Hackathon](https://www.convex.dev/hackathons/all-gas), Aug 25 – Sep 22, 2026. Every line of code in this repo was written for this hackathon, starting Aug 30, 2026.
 
-- **Live:** https://tremendous-bullfrog-311.convex.site
+- **Live:** https://recalldesk.store (also served at https://tremendous-bullfrog-311.convex.site)
 - **Build log:** [hackathon.md](./hackathon.md)
 - **Demo video:** https://tremendous-bullfrog-311.convex.cloud/api/storage/d69bb6e6-5258-4a13-b609-7812cd8bf50f (2:45, narrated screen capture of the production site, recorded Sep 22; also at https://tremendous-bullfrog-311.convex.site/demo.mp4)
 

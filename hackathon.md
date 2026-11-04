@@ -3,7 +3,7 @@
 - **Project:** Recall Desk
 - **Event:** Convex All Gas Hackathon
 - **What it does:** Watches the federal recall feeds (CPSC, FDA, USDA-FSIS) against the retailer receipts you forward by email, alerts you the day something you own is recalled, and files the claim with the manufacturer for you.
-- **Live app:** https://tremendous-bullfrog-311.convex.site
+- **Live app:** https://recalldesk.store (custom domain since 2026-11-04; also served at https://tremendous-bullfrog-311.convex.site)
 - **Repo:** https://github.com/mrtblount/recall-desk
 - **Frontend:** Convex static hosting
 - **Convex deployment:** https://tremendous-bullfrog-311.convex.cloud

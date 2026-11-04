@@ -352,7 +352,7 @@ async function sendAlertsForMatches(
       inboxId,
       to: userEmail,
       subject: `Recall match: ${product.slice(0, 80)}`,
-      text: `An official recall appears to match something you bought.\n\nYour item: ${product}${brand ? ` (${brand})` : ""}\n\n${lines.join("\n\n")}\n\nReview it (and start the remedy) from your desk: https://tremendous-bullfrog-311.convex.site/\n\n— Recall Desk. You bought it. We watch it.`,
+      text: `An official recall appears to match something you bought.\n\nYour item: ${product}${brand ? ` (${brand})` : ""}\n\n${lines.join("\n\n")}\n\nReview it (and start the remedy) from your desk: https://recalldesk.store/\n\n— Recall Desk. You bought it. We watch it.`,
     });
     await ctx.runMutation(internal.match.markNotified, {
       matchIds: toSend.map((c) => c.matchId),
