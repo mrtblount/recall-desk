@@ -269,6 +269,9 @@ function PlanCard({ plan }: { plan: PlanInfo | null | undefined }) {
   const used = plan.itemsUsed > 100 ? "100+" : String(plan.itemsUsed);
   const percent = Math.min(100, Math.round((plan.itemsUsed / plan.itemLimit) * 100));
   const sub = plan.subscription;
+  // Stripe has moved the period end between API versions; if the synced
+  // value is missing, say less rather than print a date in 1970.
+  const hasEndDate = sub !== null && sub.periodEndsAt > Date.UTC(2020, 0, 1);
 
   return (
     <section className="desk-card plan-card" aria-labelledby="plan-label">
@@ -299,8 +302,10 @@ function PlanCard({ plan }: { plan: PlanInfo | null | undefined }) {
               {sub.status === "past_due"
                 ? "Your last payment did not go through. Update your card to keep Plus."
                 : sub.cancelAtPeriodEnd
-                  ? `Plus ends on ${shortDate(sub.periodEndsAt)}. You will not be charged again.`
-                  : `Renews on ${shortDate(sub.periodEndsAt)}.`}
+                  ? `${hasEndDate ? `Plus ends on ${shortDate(sub.periodEndsAt)}.` : "Plus will not renew."} You will not be charged again.`
+                  : hasEndDate
+                    ? `Renews on ${shortDate(sub.periodEndsAt)}.`
+                    : "Renews automatically until you cancel."}
             </p>
           ) : null}
           {plan.canManageBilling && (

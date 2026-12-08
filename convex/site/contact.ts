@@ -8,6 +8,11 @@ import schema from "../schema";
 /** Contact-form intake. Stored first, then forwarded by email if possible. */
 
 const MAX_PER_HOUR = 20;
+/** Forwards are emails, and email is a small shared daily allowance that
+ * sign-in codes also draw on. Past this many in 24 hours a message is still
+ * stored, just not forwarded, so the form can never be used to use up the
+ * allowance and lock people out of signing in. */
+export const MAX_FORWARDS_PER_DAY = 10;
 
 export const submit = internalMutation({
   args: { email: v.string(), topic: v.string(), message: v.string() },
@@ -37,6 +42,20 @@ export const get = internalQuery({
   handler: async (ctx, args) => await ctx.db.get("contactMessages", args.id),
 });
 
+/** How many messages were forwarded by email in the last 24 hours. */
+export const forwardedToday = internalQuery({
+  args: {},
+  returns: v.number(),
+  handler: async (ctx) => {
+    const since = Date.now() - 24 * 60 * 60 * 1000;
+    const recent = await ctx.db
+      .query("contactMessages")
+      .withIndex("by_creation_time", (q) => q.gte("_creationTime", since))
+      .take(MAX_PER_HOUR * 24 + 1);
+    return recent.filter((m) => m.forwardedAt !== undefined).length;
+  },
+});
+
 export const markForwarded = internalMutation({
   args: { id: v.id("contactMessages"), error: v.union(v.string(), v.null()) },
   returns: v.null(),
@@ -61,6 +80,14 @@ export const forward = internalAction({
     if (!to || !inboxId) return null;
     const message = await ctx.runQuery(internal.site.contact.get, { id: args.id });
     if (message === null || message.forwardedAt !== undefined) return null;
+    const already: number = await ctx.runQuery(internal.site.contact.forwardedToday, {});
+    if (already >= MAX_FORWARDS_PER_DAY) {
+      await ctx.runMutation(internal.site.contact.markForwarded, {
+        id: args.id,
+        error: "not forwarded: daily forward limit reached (the message is stored here)",
+      });
+      return null;
+    }
     try {
       await sendGuarded({
         inboxId,

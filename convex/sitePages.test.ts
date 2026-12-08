@@ -192,3 +192,47 @@ test("the markdown twin carries the same facts and never an unsafe link", () => 
   expect(md).not.toMatch(/Official notice: javascript:/);
   expect(md).not.toMatch(/remedy page: data:/);
 });
+
+test("the contact form stores every message but cannot be used to drain the daily email allowance", async () => {
+  const t = convexTest(schema, modules);
+  // Ten messages already forwarded today.
+  await t.run(async (ctx) => {
+    for (let i = 0; i < 10; i++) {
+      await ctx.db.insert("contactMessages", {
+        email: `p${i}@example.org`, topic: "general", message: "hello there", forwardedAt: Date.now(),
+      });
+    }
+  });
+  expect(await t.query(internal.site.contact.forwardedToday, {})).toBe(10);
+  vi.stubEnv("SUPPORT_FORWARD_TO", "owner@four30.co");
+  vi.stubEnv("AGENTMAIL_OTP_INBOX_ID", "inbox@agentmail.to");
+  vi.stubEnv("ALLOWED_RECIPIENTS", "owner@four30.co");
+  const fetchSpy = vi.fn(async () => new Response("{}", { status: 200 }));
+  vi.stubGlobal("fetch", fetchSpy);
+  try {
+    const id = await t.run(async (ctx) =>
+      await ctx.db.insert("contactMessages", { email: "late@example.org", topic: "billing", message: "the eleventh message today" }),
+    );
+    await t.action(internal.site.contact.forward, { id });
+    const stored = await t.run(async (ctx) => await ctx.db.get("contactMessages", id));
+    expect(stored!.forwardedAt).toBeUndefined();
+    expect(stored!.forwardError).toMatch(/daily forward limit/);
+    expect(fetchSpy).not.toHaveBeenCalled(); // no email was sent
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test("the contact form's hourly brake answers busy instead of storing without limit", async () => {
+  const t = convexTest(schema, modules);
+  await t.run(async (ctx) => {
+    for (let i = 0; i < 21; i++) {
+      await ctx.db.insert("contactMessages", { email: `p${i}@example.org`, topic: "general", message: "hello there" });
+    }
+  });
+  const outcome = await t.mutation(internal.site.contact.submit, {
+    email: "one-more@example.org", topic: "general", message: "is anyone there?",
+  });
+  expect(outcome).toBe("busy");
+  expect(await t.run(async (ctx) => (await ctx.db.query("contactMessages").collect()).length)).toBe(21);
+});
