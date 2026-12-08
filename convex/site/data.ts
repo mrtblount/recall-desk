@@ -1,0 +1,319 @@
+import { paginationOptsValidator } from "convex/server";
+import { v } from "convex/values";
+import { internal } from "../_generated/api";
+import type { Doc, Id } from "../_generated/dataModel";
+import {
+  internalAction,
+  internalMutation,
+  internalQuery,
+  type MutationCtx,
+  type QueryCtx,
+} from "../_generated/server";
+import schema, { vRecallStatus, vSource } from "../schema";
+import { recallSlug } from "./text";
+
+/**
+ * Data behind the public, server-rendered surface: recall pages, hubs,
+ * archives, sitemap, feeds, the JSON API and the MCP endpoint. Everything
+ * here is read-only except the recallPages rows, which the crawl upsert
+ * maintains through ensureRecallPage.
+ */
+
+type SlugFields = Pick<
+  Doc<"recalls">,
+  "source" | "sourceId" | "title" | "productDesc" | "brandNames" | "publishedAt"
+>;
+
+/**
+ * Create the recall's public row, or bring an existing one up to date.
+ * Called from the same mutation as the recalls write so the two can never
+ * drift. The slug is stamped on first sight and never rewritten.
+ * `changedAt` is set only when the recall's content changed.
+ */
+export async function ensureRecallPage(
+  ctx: MutationCtx,
+  recallId: Id<"recalls">,
+  recall: SlugFields,
+  status: Doc<"recalls">["status"],
+  changedAt: number | null,
+): Promise<string> {
+  const existing = await ctx.db
+    .query("recallPages")
+    .withIndex("by_recallId", (q) => q.eq("recallId", recallId))
+    .unique();
+  if (existing !== null) {
+    const patch: Partial<Doc<"recallPages">> = {};
+    if (existing.title !== recall.title) patch.title = recall.title;
+    if (existing.status !== status) patch.status = status;
+    if (existing.publishedAt !== recall.publishedAt) patch.publishedAt = recall.publishedAt;
+    if (changedAt !== null) patch.updatedAt = changedAt;
+    if (Object.keys(patch).length > 0) {
+      await ctx.db.patch("recallPages", existing._id, patch);
+    }
+    return existing.slug;
+  }
+  const base = recallSlug(recall);
+  let slug = base;
+  for (let bump = 2; bump <= 12; bump++) {
+    const taken = await ctx.db
+      .query("recallPages")
+      .withIndex("by_slug", (q) => q.eq("slug", slug))
+      .unique();
+    if (taken === null) break;
+    slug = `${base}-${bump}`;
+  }
+  await ctx.db.insert("recallPages", {
+    recallId,
+    slug,
+    source: recall.source,
+    title: recall.title,
+    status,
+    publishedAt: recall.publishedAt,
+    updatedAt: changedAt ?? recall.publishedAt,
+  });
+  return slug;
+}
+
+/** One batch of the backfill for recalls that predate recallPages. */
+export const backfillRecallPagesBatch = internalMutation({
+  args: { cursor: v.union(v.string(), v.null()) },
+  returns: v.object({ nextCursor: v.union(v.string(), v.null()), created: v.number() }),
+  handler: async (ctx, args) => {
+    const page = await ctx.db
+      .query("recalls")
+      .withIndex("by_publishedAt")
+      .paginate({ numItems: 150, cursor: args.cursor });
+    let created = 0;
+    for (const recall of page.page) {
+      const existing = await ctx.db
+        .query("recallPages")
+        .withIndex("by_recallId", (q) => q.eq("recallId", recall._id))
+        .unique();
+      if (existing !== null) continue;
+      await ensureRecallPage(ctx, recall._id, recall, recall.status, null);
+      created++;
+    }
+    return { nextCursor: page.isDone ? null : page.continueCursor, created };
+  },
+});
+
+/** Re-runnable: give every recall a public page row. Idempotent. */
+export const backfillRecallPages = internalAction({
+  args: {},
+  returns: v.object({ created: v.number(), batches: v.number() }),
+  handler: async (ctx) => {
+    let cursor: string | null = null;
+    let created = 0;
+    let batches = 0;
+    for (;;) {
+      const out: { nextCursor: string | null; created: number } = await ctx.runMutation(
+        internal.site.data.backfillRecallPagesBatch,
+        { cursor },
+      );
+      created += out.created;
+      batches++;
+      if (out.nextCursor === null || batches > 400) break;
+      cursor = out.nextCursor;
+    }
+    return { created, batches };
+  },
+});
+
+const pageRow = schema.doc("recallPages");
+const recallRow = schema.doc("recalls");
+
+/** A recall together with its public slug: the unit every list renders. */
+export const vListed = v.object({ slug: v.string(), recall: recallRow });
+export type Listed = { slug: string; recall: Doc<"recalls"> };
+
+async function hydrate(ctx: QueryCtx, rows: Array<Doc<"recallPages">>): Promise<Listed[]> {
+  const out: Listed[] = [];
+  for (const row of rows) {
+    const recall = await ctx.db.get("recalls", row.recallId);
+    if (recall !== null) out.push({ slug: row.slug, recall });
+  }
+  return out;
+}
+
+/** The detail page: the recall plus a few recent neighbours to link to. */
+export const pageBySlug = internalQuery({
+  args: { slug: v.string() },
+  returns: v.union(
+    v.object({
+      slug: v.string(),
+      updatedAt: v.number(),
+      recall: recallRow,
+      related: v.array(pageRow),
+    }),
+    v.null(),
+  ),
+  handler: async (ctx, args) => {
+    const page = await ctx.db
+      .query("recallPages")
+      .withIndex("by_slug", (q) => q.eq("slug", args.slug))
+      .unique();
+    if (page === null) return null;
+    const recall = await ctx.db.get("recalls", page.recallId);
+    if (recall === null) return null;
+    const neighbours = await ctx.db
+      .query("recallPages")
+      .withIndex("by_source_and_publishedAt", (q) => q.eq("source", page.source))
+      .order("desc")
+      .take(7);
+    return {
+      slug: page.slug,
+      updatedAt: page.updatedAt,
+      recall,
+      related: neighbours.filter((n) => n._id !== page._id).slice(0, 6),
+    };
+  },
+});
+
+/** Newest recalls with full records, for hubs, feeds and llms.txt. */
+export const latest = internalQuery({
+  args: { source: v.optional(vSource), limit: v.number() },
+  returns: v.array(vListed),
+  handler: async (ctx, args) => {
+    const limit = Math.min(Math.max(1, Math.floor(args.limit)), 60);
+    const source = args.source;
+    const rows =
+      source !== undefined
+        ? await ctx.db
+            .query("recallPages")
+            .withIndex("by_source_and_publishedAt", (q) => q.eq("source", source))
+            .order("desc")
+            .take(limit)
+        : await ctx.db.query("recallPages").withIndex("by_publishedAt").order("desc").take(limit);
+    return await hydrate(ctx, rows);
+  },
+});
+
+/** Cursor-paginated recalls for the JSON API. */
+export const listPage = internalQuery({
+  args: { source: v.optional(vSource), paginationOpts: paginationOptsValidator },
+  returns: v.object({
+    items: v.array(vListed),
+    nextCursor: v.union(v.string(), v.null()),
+  }),
+  handler: async (ctx, args) => {
+    const source = args.source;
+    const result =
+      source !== undefined
+        ? await ctx.db
+            .query("recallPages")
+            .withIndex("by_source_and_publishedAt", (q) => q.eq("source", source))
+            .order("desc")
+            .paginate(args.paginationOpts)
+        : await ctx.db
+            .query("recallPages")
+            .withIndex("by_publishedAt")
+            .order("desc")
+            .paginate(args.paginationOpts);
+    return {
+      items: await hydrate(ctx, result.page),
+      nextCursor: result.isDone ? null : result.continueCursor,
+    };
+  },
+});
+
+/** Slim rows for one calendar month (archive pages). */
+export const month = internalQuery({
+  args: { start: v.number(), end: v.number() },
+  returns: v.array(pageRow),
+  handler: async (ctx, args) =>
+    await ctx.db
+      .query("recallPages")
+      .withIndex("by_publishedAt", (q) => q.gte("publishedAt", args.start).lt("publishedAt", args.end))
+      .order("desc")
+      .take(1500),
+});
+
+/** Slugs + lastmod for one sitemap file, in pages the action stitches. */
+export const sitemapRange = internalQuery({
+  args: { start: v.number(), end: v.number(), paginationOpts: paginationOptsValidator },
+  returns: v.object({
+    rows: v.array(v.object({ slug: v.string(), updatedAt: v.number() })),
+    nextCursor: v.union(v.string(), v.null()),
+  }),
+  handler: async (ctx, args) => {
+    const result = await ctx.db
+      .query("recallPages")
+      .withIndex("by_publishedAt", (q) => q.gte("publishedAt", args.start).lt("publishedAt", args.end))
+      .paginate(args.paginationOpts);
+    return {
+      rows: result.page.map((r) => ({ slug: r.slug, updatedAt: r.updatedAt })),
+      nextCursor: result.isDone ? null : result.continueCursor,
+    };
+  },
+});
+
+/** Oldest and newest publication dates, for the archive and sitemap index. */
+export const bounds = internalQuery({
+  args: {},
+  returns: v.union(
+    v.object({ oldest: v.number(), newest: v.number(), newestUpdate: v.number() }),
+    v.null(),
+  ),
+  handler: async (ctx) => {
+    const oldest = await ctx.db.query("recallPages").withIndex("by_publishedAt").order("asc").first();
+    const newest = await ctx.db.query("recallPages").withIndex("by_publishedAt").order("desc").first();
+    if (oldest === null || newest === null) return null;
+    return {
+      oldest: oldest.publishedAt,
+      newest: newest.publishedAt,
+      newestUpdate: Math.max(newest.updatedAt, newest.publishedAt),
+    };
+  },
+});
+
+/** Title search (the same index the board uses), with public slugs. */
+export const search = internalQuery({
+  args: {
+    query: v.string(),
+    source: v.optional(vSource),
+    status: v.optional(vRecallStatus),
+    limit: v.number(),
+  },
+  returns: v.array(vListed),
+  handler: async (ctx, args) => {
+    const text = args.query.trim().slice(0, 120);
+    if (text.length === 0) return [];
+    const limit = Math.min(Math.max(1, Math.floor(args.limit)), 30);
+    const source = args.source;
+    const status = args.status;
+    const hits = await ctx.db
+      .query("recalls")
+      .withSearchIndex("search_title", (s) => {
+        let q = s.search("title", text);
+        if (source !== undefined) q = q.eq("source", source);
+        if (status !== undefined) q = q.eq("status", status);
+        return q;
+      })
+      .take(limit);
+    const out: Listed[] = [];
+    for (const recall of hits) {
+      const page = await ctx.db
+        .query("recallPages")
+        .withIndex("by_recallId", (q) => q.eq("recallId", recall._id))
+        .unique();
+      if (page !== null) out.push({ slug: page.slug, recall });
+    }
+    return out;
+  },
+});
+
+/** Corpus size + last crawl, for the copy on public pages. */
+export const corpusStats = internalQuery({
+  args: {},
+  returns: v.object({
+    recallsTracked: v.number(),
+    lastCrawlAt: v.union(v.number(), v.null()),
+  }),
+  handler: async (ctx) => {
+    const stats = await ctx.db.query("publicStats").unique();
+    return {
+      recallsTracked: stats?.recallsTracked ?? 0,
+      lastCrawlAt: stats?.lastCrawlAt ?? null,
+    };
+  },
+});

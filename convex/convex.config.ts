@@ -27,6 +27,16 @@ const app = defineApp({
      * codes and alerts to the account's own address do not (2026-09-22).
      * Only Tony widens it. */
     ALLOWED_RECIPIENTS: v.optional(v.string()),
+    /** Canonical public origin, e.g. https://www.recalldesk.store. Set on
+     * production only: without it every server-rendered page is noindex
+     * and robots.txt disallows crawling, so dev never competes with prod. */
+    PUBLIC_ORIGIN: v.optional(v.string()),
+    /** IndexNow key (public by design; served at /indexnow-key.txt). When
+     * set, new and changed recall pages are pinged to Bing and friends. */
+    INDEXNOW_KEY: v.optional(v.string()),
+    /** Where contact-form messages are forwarded. Must be on
+     * ALLOWED_RECIPIENTS: the forward goes through the same guard. */
+    SUPPORT_FORWARD_TO: v.optional(v.string()),
     OPENAI_API_KEY: v.optional(v.string()),
     OPENAI_MODEL_CHEAP: v.optional(v.string()),
     OPENAI_MODEL_STRONG: v.optional(v.string()),

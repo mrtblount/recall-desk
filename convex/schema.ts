@@ -93,6 +93,36 @@ export default defineSchema({
       filterFields: ["source", "status"],
     }),
 
+  /** Public URL + listing row for one recall (SEO pages, sitemap, feeds,
+   * API). Slim on purpose: the sitemap and archive pages read thousands of
+   * these, never the full recalls docs. The slug is stamped ONCE and never
+   * changes, so a published URL survives a later title edit. Maintained in
+   * the same mutation as every recalls write. */
+  recallPages: defineTable({
+    recallId: v.id("recalls"),
+    slug: v.string(),
+    source: vSource,
+    title: v.string(),
+    status: vRecallStatus,
+    publishedAt: v.number(),
+    /** Last time the recall's content changed (sitemap lastmod). */
+    updatedAt: v.number(),
+  })
+    .index("by_slug", ["slug"])
+    .index("by_recallId", ["recallId"])
+    .index("by_publishedAt", ["publishedAt"])
+    .index("by_source_and_publishedAt", ["source", "publishedAt"]),
+
+  /** Messages from the public contact form. Kept so nothing is lost when
+   * forwarding by email is unavailable. */
+  contactMessages: defineTable({
+    email: v.string(),
+    topic: v.string(),
+    message: v.string(),
+    forwardedAt: v.optional(v.number()),
+    forwardError: v.optional(v.string()),
+  }),
+
   /** One row per detected content change of a recall. Each row ARCHIVES the
    * superseded version (its hash + full content snapshot) so the M4 diff
    * showcase can reconstruct what changed even though the recalls row was

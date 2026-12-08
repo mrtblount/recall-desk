@@ -4,6 +4,7 @@ import { components } from "./_generated/api";
 import { httpAction } from "./_generated/server";
 import { auth } from "./auth";
 import { agentmail } from "./email";
+import { registerSiteRoutes } from "./site/routes";
 
 const http = httpRouter();
 
@@ -29,8 +30,14 @@ http.route({
   ),
 });
 
-// Static site: serves the Vite build from the deployment root with SPA
-// fallback (paths without an extension resolve to /index.html).
-registerStaticRoutes(http, components.staticHosting);
+// Server-rendered public surface: recall pages, hubs, sitemap, robots.txt,
+// llms.txt, feeds, the JSON API and the MCP endpoint. Exact paths and
+// longer prefixes win over the static catch-all below.
+registerSiteRoutes(http);
+
+// Static site: serves the Vite build (the React app) from the deployment
+// root. The app routes by URL fragment only, so an unknown path is a real
+// 404 rather than a second copy of the home page.
+registerStaticRoutes(http, components.staticHosting, { spaFallback: false });
 
 export default http;

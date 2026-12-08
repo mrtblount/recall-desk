@@ -3,12 +3,13 @@ import {
   paginationResultValidator,
 } from "convex/server";
 import { v } from "convex/values";
-import { internalMutation, internalQuery, query } from "./_generated/server";
+import { env, internalMutation, internalQuery, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { extractNdcs, ndcKey } from "./ndc";
 import { crawlPool, llmPool } from "./pools";
 import schema, { recallDoc, vRecallStatus, vSource } from "./schema";
+import { ensureRecallPage } from "./site/data";
 
 /** What a crawl produces: everything except the server-stamped fields. */
 export const crawlInput = recallDoc.omit(
@@ -100,6 +101,8 @@ export const upsertBatchFromCrawl = internalMutation({
     const maxDetailScrapes = args.maxDetailScrapes ?? 0;
     const now = Date.now();
     let matchSweeps = 0;
+    // Public pages whose content is new or changed in this batch.
+    const touchedSlugs: string[] = [];
     // Explicit opt-in like maxDetailScrapes: callers without a sweep budget
     // (manual seeds, tests) enqueue nothing and flag nothing.
     const maxMatchSweeps = args.maxMatchSweeps ?? 0;
@@ -165,6 +168,9 @@ export const upsertBatchFromCrawl = internalMutation({
         for (const key of recallCodeKeys(doc)) {
           await ctx.db.insert("recallUpcs", { upc: key, recallId: id });
         }
+        // Its public page (slug, sitemap, feeds) exists from the same
+        // transaction that creates the recall.
+        touchedSlugs.push(await ensureRecallPage(ctx, id, doc, statusOverride ?? "active", now));
         await enqueueMatchSweep(id, statusOverride ?? "active");
         inserted++;
       } else if (existing.contentHash === doc.contentHash) {
@@ -217,9 +223,22 @@ export const upsertBatchFromCrawl = internalMutation({
         changedIds.push(existing._id);
         if (doc.source === "cpsc") await enqueueScrape(existing._id);
         await syncCodes(existing._id, recallCodeKeys(doc));
+        // Keep the public row's title/status current; lastmod moves only
+        // when the published content (or its status) actually changed.
+        const pageChanged = changedFields.length > 0 || nextStatus !== existing.status;
+        const slug = await ensureRecallPage(ctx, existing._id, doc, nextStatus, pageChanged ? now : null);
+        if (pageChanged) touchedSlugs.push(slug);
         await enqueueMatchSweep(existing._id, nextStatus);
         updated++;
       }
+    }
+    // Tell search engines about new and changed pages (production only:
+    // the key is unset elsewhere). Scheduled, so a failed ping can never
+    // roll back the crawl.
+    if (touchedSlugs.length > 0 && env.INDEXNOW_KEY && env.PUBLIC_ORIGIN) {
+      await ctx.scheduler.runAfter(0, internal.site.indexnow.submit, {
+        paths: touchedSlugs.slice(0, 500).map((slug) => `/recalls/${slug}`),
+      });
     }
     const stats = await ctx.db.query("publicStats").unique();
     if (stats === null) {
