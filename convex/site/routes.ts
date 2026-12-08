@@ -341,7 +341,9 @@ export function registerSiteRoutes(http: HttpRouter): void {
       method: "GET",
       handler: httpAction(async (_ctx, req) => html(render(siteCtx(req)), 200, "public, max-age=900")),
     });
-  staticPage("/pricing", pricingPage);
+  staticPage("/pricing", (site) =>
+    pricingPage(site, { plusOpen: Boolean(env.STRIPE_SECRET_KEY) && Boolean(env.STRIPE_WEBHOOK_SECRET) }),
+  );
   staticPage("/developers", developersPage);
   staticPage("/terms", termsPage);
   staticPage("/privacy", privacyPage);

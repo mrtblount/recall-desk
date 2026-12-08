@@ -63,7 +63,14 @@ export const PRICING_FAQ: Faq[] = [
   },
 ];
 
-export function pricingPage(site: SiteCtx): string {
+/** `plusOpen` is false until Stripe is configured on the deployment: the
+ * page then says so, rather than offering a button that cannot check out. */
+export function pricingPage(site: SiteCtx, options: { plusOpen: boolean }): string {
+  const plusCta = options.plusOpen
+    ? `<a class="btn btn--orange" href="/?upgrade=yearly#desk">Get Plus for $${PLUS_PRICE_USD.yearly} a year</a>
+<p class="note" style="margin-top:10px;text-align:center"><a href="/?upgrade=monthly#desk">Or pay $${PLUS_PRICE_USD.monthly} monthly</a></p>`
+    : `<a class="btn btn--orange" href="/#desk">Start free today</a>
+<p class="note" style="margin-top:10px;text-align:center">Plus opens for sign-ups shortly. Your free desk upgrades in place.</p>`;
   const body = `<p class="eyebrow">Pricing</p>
 <h1 class="page-title">Free to watch.<br />Plus does the paperwork.</h1>
 <p class="lede">The recall board is free for everyone. A free desk watches ${FREE_ITEM_LIMIT} things you own. Plus watches everything and drafts the claim when one is recalled.</p>
@@ -80,8 +87,7 @@ export function pricingPage(site: SiteCtx): string {
 <p class="price">$${PLUS_PRICE_USD.monthly}<small>a month</small></p>
 <p class="note">Or $${PLUS_PRICE_USD.yearly} a year, which works out to $${yearlyPerMonth} a month.</p>
 <ul>${li(PLAN_FEATURES.plus)}</ul>
-<a class="btn btn--orange" href="/?upgrade=yearly#desk">Get Plus for $${PLUS_PRICE_USD.yearly} a year</a>
-<p class="note" style="margin-top:10px;text-align:center"><a href="/?upgrade=monthly#desk">Or pay $${PLUS_PRICE_USD.monthly} monthly</a></p>
+${plusCta}
 </section>
 <section class="plan" aria-labelledby="plan-business">
 <h2 id="plan-business">Business</h2>
