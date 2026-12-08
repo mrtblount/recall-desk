@@ -43,6 +43,8 @@ type Env = {
   readonly OPENAI_MODEL_STRONG: string | undefined;
   readonly OTP_DEV_FALLBACK: string | undefined;
   readonly PUBLIC_ORIGIN: string | undefined;
+  readonly STRIPE_SECRET_KEY: string | undefined;
+  readonly STRIPE_WEBHOOK_SECRET: string | undefined;
   readonly SUPPORT_FORWARD_TO: string | undefined;
 };
 

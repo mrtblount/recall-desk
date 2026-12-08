@@ -126,7 +126,7 @@ const recallRow = schema.doc("recalls");
 export const vListed = v.object({ slug: v.string(), recall: recallRow });
 export type Listed = { slug: string; recall: Doc<"recalls"> };
 
-async function hydrate(ctx: QueryCtx, rows: Array<Doc<"recallPages">>): Promise<Listed[]> {
+export async function hydrate(ctx: QueryCtx, rows: Array<Doc<"recallPages">>): Promise<Listed[]> {
   const out: Listed[] = [];
   for (const row of rows) {
     const recall = await ctx.db.get("recalls", row.recallId);

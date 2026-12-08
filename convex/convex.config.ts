@@ -4,6 +4,7 @@ import staticHosting from "@convex-dev/static-hosting/convex.config";
 import firecrawl from "@firecrawl/firecrawl-convex/convex.config";
 import workpool from "@convex-dev/workpool/convex.config.js";
 import agentmail from "@agentmail/convex/convex.config";
+import stripe from "@convex-dev/stripe/convex.config.js";
 
 // App-owned root routing: static hosting is mounted without an httpPrefix and
 // the static catch-all is registered LAST in convex/http.ts, so exact app
@@ -37,6 +38,11 @@ const app = defineApp({
     /** Where contact-form messages are forwarded. Must be on
      * ALLOWED_RECIPIENTS: the forward goes through the same guard. */
     SUPPORT_FORWARD_TO: v.optional(v.string()),
+    /** Stripe. Until both are set, every desk is on Free and the upgrade
+     * actions answer "not open yet". The webhook secret comes from
+     * billing:createWebhookEndpoint. */
+    STRIPE_SECRET_KEY: v.optional(v.string()),
+    STRIPE_WEBHOOK_SECRET: v.optional(v.string()),
     OPENAI_API_KEY: v.optional(v.string()),
     OPENAI_MODEL_CHEAP: v.optional(v.string()),
     OPENAI_MODEL_STRONG: v.optional(v.string()),
@@ -62,5 +68,8 @@ app.use(workpool, { name: "llmPool" });
 // Email state: inboxes/inboundMessages/outboundMessages tables, svix-verified
 // webhook ingest, durable sends. Reads AGENTMAIL_* deployment env directly.
 app.use(agentmail);
+// Billing state: customers, subscriptions, invoices and a webhook-event
+// ledger, synced from signature-verified Stripe webhooks at /stripe/webhook.
+app.use(stripe);
 
 export default app;

@@ -8,6 +8,7 @@ import {
   type MutationCtx,
   query,
 } from "./_generated/server";
+import { assertDeskRoom, deskFullMessage, deskRoom } from "./billing";
 import { stripControl } from "./emailParse";
 import { isValidGtin } from "./gtin";
 import { normalizeNdc } from "./ndc";
@@ -100,14 +101,21 @@ export const createFromExtraction = internalMutation({
     userId: v.id("users"),
     extraction: v.any(),
   },
-  returns: v.object({ itemsCreated: v.number() }),
+  returns: v.object({
+    itemsCreated: v.number(),
+    /** Items the receipt listed that did not fit the desk's plan. */
+    skippedForLimit: v.number(),
+    /** The user-facing reason, when anything was skipped. */
+    limitMessage: v.union(v.string(), v.null()),
+  }),
   handler: async (ctx, args) => {
+    const none = { itemsCreated: 0, skippedForLimit: 0, limitMessage: null };
     const ledger = await ctx.db
       .query("emailsProcessed")
       .withIndex("by_messageId", (q) => q.eq("messageId", args.messageId))
       .unique();
     if (ledger === null || ledger.itemIdsCreated.length > 0) {
-      return { itemsCreated: 0 };
+      return none;
     }
     const e = args.extraction as Record<string, unknown>;
     const isReceipt = e.is_receipt === true;
@@ -121,15 +129,23 @@ export const createFromExtraction = internalMutation({
       await ctx.db.patch("emailsProcessed", ledger._id, {
         classification: "unknown",
       });
-      return { itemsCreated: 0 };
+      return none;
     }
 
+    // Plan limit, checked in the transaction that inserts: the desk takes
+    // what fits and the rest is counted, never silently dropped.
+    const room = await deskRoom(ctx, args.userId);
+    let skippedForLimit = 0;
     const ids: Id<"items">[] = [];
     for (const raw of rawItems) {
       if (typeof raw !== "object" || raw === null) continue;
       const it = raw as Record<string, unknown>;
       const product = emptyToUndef(it.product);
       if (product === undefined) continue;
+      if (ids.length >= room.room) {
+        skippedForLimit++;
+        continue;
+      }
       const upcDigits = (emptyToUndef(it.upc) ?? "").replace(/\D/g, "");
       ids.push(
         await insertItem(ctx, {
@@ -155,15 +171,26 @@ export const createFromExtraction = internalMutation({
         }),
       );
     }
+    const notes: string[] = [];
+    if (rawItems.length >= 30 && Array.isArray(e.items) && e.items.length > 30) {
+      notes.push(`receipt listed ${e.items.length} items; first 30 kept`);
+    }
+    if (skippedForLimit > 0) {
+      notes.push(`desk full on the ${room.plan} plan: ${skippedForLimit} item(s) not added`);
+    }
     await ctx.db.patch("emailsProcessed", ledger._id, {
       itemIdsCreated: ids,
-      error:
-        rawItems.length >= 30 && Array.isArray(e.items) && e.items.length > 30
-          ? `receipt listed ${e.items.length} items; first 30 kept`
-          : undefined,
+      // Nothing fit: terminal, so the stalled-extraction cron (which retries
+      // "receipt" rows that carry an error) never re-reads this receipt.
+      ...(ids.length === 0 && skippedForLimit > 0 ? { classification: "over_limit" as const } : {}),
+      error: notes.length > 0 ? notes.join("; ") : undefined,
     });
     await bumpItemsMonitored(ctx, ids.length);
-    return { itemsCreated: ids.length };
+    return {
+      itemsCreated: ids.length,
+      skippedForLimit,
+      limitMessage: skippedForLimit > 0 ? deskFullMessage(room) : null,
+    };
   },
 });
 
@@ -207,6 +234,8 @@ export const addManualItem = mutation({
     if (purchaseDate !== undefined && !PURCHASE_DATE_RE.test(purchaseDate)) {
       throw new ConvexError("Bought-around should be a month like 2026-02 (or a day like 2026-02-06)");
     }
+    // Plan limit first: a full desk says so before any ledger row is spent.
+    await assertDeskRoom(ctx, userId);
     // Same ledger rule as manual receipts, called directly (a mutation must
     // not nest ctx.runMutation for this); messageId "manual:<uuid>".
     const messageId = await beginManualLedger(ctx, {

@@ -18,6 +18,7 @@ import {
   RECEIPT_SYSTEM_PROMPT,
   TerminalExtractionError,
 } from "./ai";
+import { deskFullMessage, type DeskRoom } from "./billing";
 import { sniffImage } from "./imageSniff";
 import { receiptCapReached } from "./intakeCap";
 
@@ -60,6 +61,22 @@ export const beginManualReceipt = internalMutation({
   handler: async (ctx, args) => await beginManualLedger(ctx, args),
 });
 
+/** What every receipt door reports back: how many items landed, and how
+ * many the desk's plan had no room for (with the sentence to show). */
+type IntakeResult = { itemsCreated: number; skippedForLimit: number; limitMessage: string | null };
+const vIntakeResult = v.object({
+  itemsCreated: v.number(),
+  skippedForLimit: v.number(),
+  limitMessage: v.union(v.string(), v.null()),
+});
+
+/** A full desk is refused BEFORE the ledger row and the LLM call: there is
+ * nothing to gain from reading a receipt whose items cannot be kept. */
+async function assertRoomForIntake(ctx: ActionCtx, userId: Id<"users">): Promise<void> {
+  const room: DeskRoom = await ctx.runQuery(internal.billing.roomFor, { userId });
+  if (room.room <= 0) throw new ConvexError(deskFullMessage(room));
+}
+
 async function runExtraction(
   ctx: ActionCtx,
   args: {
@@ -68,7 +85,7 @@ async function runExtraction(
     userText: string;
     imageDataUrls?: string[];
   },
-): Promise<{ itemsCreated: number }> {
+): Promise<IntakeResult> {
   let result: Record<string, unknown>;
   try {
     result = await callStructured(ctx, {
@@ -109,12 +126,13 @@ async function runExtraction(
 /** Paste receipt text (order confirmation copied from an email or app). */
 export const ingestPastedReceipt = action({
   args: { text: v.string() },
-  returns: v.object({ itemsCreated: v.number() }),
-  handler: async (ctx, args): Promise<{ itemsCreated: number }> => {
+  returns: vIntakeResult,
+  handler: async (ctx, args): Promise<IntakeResult> => {
     const userId = await getAuthUserId(ctx);
     if (userId === null) throw new Error("not signed in");
     const text = args.text.trim();
     if (text.length < 20) throw new ConvexError("That looks too short to be a receipt.");
+    await assertRoomForIntake(ctx, userId);
     const messageId: string | null = await ctx.runMutation(
       internal.receipts.beginManualReceipt,
       { userId, kind: "paste", token: crypto.randomUUID() },
@@ -192,8 +210,8 @@ export const uploadMeta = internalQuery({
  * sniffs bytes too, and used to answer a HEIC with an opaque 400. */
 export const ingestUploadedReceipt = action({
   args: { storageIds: v.array(v.id("_storage")) },
-  returns: v.object({ itemsCreated: v.number() }),
-  handler: async (ctx, args): Promise<{ itemsCreated: number }> => {
+  returns: vIntakeResult,
+  handler: async (ctx, args): Promise<IntakeResult> => {
     const userId = await getAuthUserId(ctx);
     if (userId === null) throw new Error("not signed in");
     // Dedupe defensively: a repeated id would be read twice and deleted twice.
@@ -228,6 +246,9 @@ export const ingestUploadedReceipt = action({
         // Sniffed type, never blob.type: the data URL label must match the bytes.
         imageDataUrls.push(`data:${sniffed.mime};base64,${bytesToBase64(bytes)}`);
       }
+      // After the photos are sniffed (so they are tracked for deletion in
+      // the finally below) and before anything is sent to the model.
+      await assertRoomForIntake(ctx, userId);
       const messageId: string | null = await ctx.runMutation(
         internal.receipts.beginManualReceipt,
         { userId, kind: "photo", token: crypto.randomUUID() },

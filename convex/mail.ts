@@ -14,7 +14,7 @@ const API_BASE = "https://api.agentmail.to/v0";
  * accounts) mail addressed to the account's OWN address — sign-in codes and
  * recall alerts — is not allowlisted: the recipient asked for it.
  */
-export function assertAllowedRecipient(email: string): void {
+export function isAllowedRecipient(email: string): boolean {
   const raw = env.ALLOWED_RECIPIENTS ?? "";
   const normalized = email.trim().toLowerCase();
   // A plus-alias of an allowed address is the same mailbox — canonicalize so
@@ -24,11 +24,18 @@ export function assertAllowedRecipient(email: string): void {
     .split(",")
     .map((e: string) => e.trim().toLowerCase())
     .filter((e: string) => e.length > 0);
-  const allowed = entries.some((entry: string) =>
+  return entries.some((entry: string) =>
     entry.startsWith("@")
       ? normalized.endsWith(entry)
       : normalized === entry || canonical === entry,
   );
+}
+
+/** The guard itself: throws unless the recipient is on the allowlist.
+ * isAllowedRecipient above is the same test without the throw, so the desk
+ * can tell a user up front that a claim goes out from their own email. */
+export function assertAllowedRecipient(email: string): void {
+  const allowed = isAllowedRecipient(email);
   if (!allowed) {
     throw new Error(
       `recipient not on ALLOWED_RECIPIENTS allowlist: sends are restricted during the hackathon`,

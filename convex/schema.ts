@@ -68,6 +68,8 @@ export default defineSchema({
     /** Short unique tag baked into the user's ingest alias
      * (receipts+<tag>@…). Stamped at signup, immutable. */
     userTag: v.optional(v.string()),
+    /** Complimentary Plus, granted by the owner (never by a client). */
+    plusComp: v.optional(v.boolean()),
   })
     .index("email", ["email"])
     .index("phone", ["phone"])
@@ -184,6 +186,8 @@ export default defineSchema({
     needsAdjudication: v.optional(v.boolean()),
   })
     .index("by_userId", ["userId"])
+    // Plan limits count a desk's ACTIVE items without reading dismissed ones.
+    .index("by_userId_and_status", ["userId", "status"])
     // Exact-code side doors for the recall-side sweep: a NEW recall listing
     // an item's UPC/NDC must find it even when the texts share no words.
     .index("by_upc", ["upc"])
@@ -286,6 +290,9 @@ export default defineSchema({
       v.literal("unknown"),
       v.literal("unroutable"),
       v.literal("error"),
+      // A receipt that arrived when the desk had no room left on its plan.
+      // Terminal: never re-read, so it can never cost a second LLM call.
+      v.literal("over_limit"),
     ),
     itemIdsCreated: v.array(v.id("items")),
     error: v.optional(v.string()),

@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import stripeComponent from "@convex-dev/stripe/test";
 import workpool from "@convex-dev/workpool/test";
 import { convexTest } from "convex-test";
 import { expect, test } from "vitest";
@@ -8,10 +9,12 @@ import schema from "./schema";
 const modules = import.meta.glob("./**/*.ts");
 
 /** Item inserts enqueue adjudication on the llmPool workpool in the same
- * transaction, so the component must be registered for these tests. */
+ * transaction, and check the desk's plan in the Stripe component's tables,
+ * so both components must be registered for these tests. */
 function setup() {
   const t = convexTest(schema, modules);
   workpool.register(t, "llmPool");
+  stripeComponent.register(t, "stripe");
   return t;
 }
 

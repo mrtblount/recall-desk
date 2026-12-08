@@ -6,6 +6,7 @@ import { env, internalMutation, internalQuery } from "./_generated/server";
 import { routeClaimReply } from "./claims";
 import { aliasTag, bareAddress, RECEIPT_HINT_RE } from "./emailParse";
 import { receiptCapReached } from "./intakeCap";
+import { deskRoom } from "./billing";
 import { llmPool } from "./pools";
 import schema from "./schema";
 
@@ -101,7 +102,9 @@ export const onMessageReceived = internalMutation({
     let classification:
       | "receipt"
       | "unknown"
-      | "unroutable" = "unroutable";
+      | "unroutable"
+      | "over_limit" = "unroutable";
+    let note: string | undefined;
     if (userId !== null) {
       const looksLikeReceipt = RECEIPT_HINT_RE.test(
         `${asString(m.subject)} ${asString(m.preview)} ${asString(m.text).slice(0, 500)}`,
@@ -110,6 +113,14 @@ export const onMessageReceived = internalMutation({
       if (classification === "receipt" && (await receiptCapReached(ctx, userId))) {
         console.warn(`inbound ${messageId.slice(0, 24)}…: per-user daily receipt cap reached; ledgered as unknown`);
         classification = "unknown";
+      }
+      // A desk with no room on its plan: ledger the receipt, read nothing.
+      if (classification === "receipt") {
+        const room = await deskRoom(ctx, userId);
+        if (room.room <= 0) {
+          classification = "over_limit";
+          note = `desk full on the ${room.plan} plan (${room.limit} items): receipt not read`;
+        }
       }
     }
 
@@ -121,6 +132,7 @@ export const onMessageReceived = internalMutation({
       fromAddress: from || undefined,
       classification,
       itemIdsCreated: [],
+      error: note,
     });
 
     if (classification === "receipt" && userId !== null) {

@@ -387,6 +387,6 @@ export const extractReceipt = internalAction({
         extraction: result,
       },
     );
-    return created;
+    return { itemsCreated: created.itemsCreated };
   },
 });

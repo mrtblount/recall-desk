@@ -4,13 +4,17 @@ import { ConvexError } from "convex/values";
 import { env, type MutationCtx } from "./_generated/server";
 import { userTagFromSeed } from "./tags";
 
-/** Open sign-ups are capped here (Tony, 2026-09-22). The 1,001st new
- * account is refused inside the same transaction that would create it, so
- * no orphan user row or ingest alias is left behind. Existing accounts are
- * never affected. */
-export const SIGNUP_CAP = 1000;
+/** Open sign-ups are capped here (Tony, 2026-09-22, at 1,000 for the
+ * hackathon; raised to 5,000 for the public launch on 2026-12-08). A new
+ * account past the cap is refused inside the same transaction that would
+ * create it, so no orphan user row or ingest alias is left behind. Existing
+ * accounts are never affected. The check reads every user row once per NEW
+ * account, which is fine at this size; move to a counter before raising it
+ * much further. Spend is bounded separately: per-plan item limits, the
+ * per-user daily intake cap and the global LLM budget guard. */
+export const SIGNUP_CAP = 5000;
 export const SIGNUP_FULL_MESSAGE =
-  "Recall Desk is full for now — the first 1,000 seats are taken. Check back soon.";
+  "Recall Desk is full for now. New desks will open again soon.";
 
 /**
  * Email OTP over AgentMail's REST API (email is this product's interface —

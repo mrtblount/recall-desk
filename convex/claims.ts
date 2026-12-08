@@ -1,5 +1,5 @@
 import { getAuthUserId } from "@convex-dev/auth/server";
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import {
@@ -14,11 +14,15 @@ import {
 } from "./_generated/server";
 import { BudgetHaltError, callStructured, TerminalExtractionError } from "./ai";
 import { bareAddress, stripControl } from "./emailParse";
-import { sendGuarded } from "./mail";
+import { isAllowedRecipient, sendGuarded } from "./mail";
 import { baseDomain } from "./remedySanitize";
+import type { PlanId } from "./plans";
 import schema from "./schema";
 
 const EMAIL_RE = /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/;
+
+export const PLUS_REQUIRED_FOR_DRAFT =
+  "Drafted claim emails are part of Plus. The remedy steps and official links above are yours on any plan.";
 
 const DRAFT_SCHEMA = {
   type: "object",
@@ -41,6 +45,10 @@ export const draftClaim = action({
   handler: async (ctx, args): Promise<Id<"claims"> | null> => {
     const userId = await getAuthUserId(ctx);
     if (userId === null) throw new Error("not signed in");
+    // Drafting is the Plus feature. Checked here, on the server; the desk
+    // hides the button for Free, but the button is not the gate.
+    const plan: PlanId = await ctx.runQuery(internal.billing.planOf, { userId });
+    if (plan !== "plus") throw new ConvexError(PLUS_REQUIRED_FOR_DRAFT);
     const bundle: {
       itemText: string;
       recallText: string;
@@ -497,6 +505,58 @@ export async function routeClaimReply(
   return claim._id;
 }
 
+/**
+ * The user sent the reviewed draft from their OWN email (the normal path:
+ * the company then replies to them directly). Records it on the timeline
+ * and moves the claim to "sent". Nothing is transmitted by Recall Desk, so
+ * there is no thread to track and no allowlist involved. Owner-checked.
+ */
+export const markClaimSentByUser = mutation({
+  args: { claimId: v.id("claims") },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (userId === null) throw new Error("not signed in");
+    const claim = await ctx.db.get("claims", args.claimId);
+    if (claim === null || claim.userId !== userId) throw new Error("claim not found");
+    if (claim.state !== "draft") throw new ConvexError("This claim has already been sent.");
+    await ctx.db.patch("claims", args.claimId, { state: "sent" });
+    await ctx.db.insert("claimEvents", {
+      claimId: args.claimId,
+      kind: "sent",
+      payload: { via: "own_email" },
+    });
+    const match = await ctx.db.get("matches", claim.matchId);
+    if (match !== null) await ctx.db.patch("matches", claim.matchId, { state: "claim_sent" });
+    return null;
+  },
+});
+
+/** Undo for the above: "I marked it sent by mistake". Only a claim the user
+ * sent themselves can go back; one Recall Desk transmitted never can. */
+export const reopenSelfSentClaim = mutation({
+  args: { claimId: v.id("claims") },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (userId === null) throw new Error("not signed in");
+    const claim = await ctx.db.get("claims", args.claimId);
+    if (claim === null || claim.userId !== userId) throw new Error("claim not found");
+    if (claim.state !== "sent" || claim.threadId !== undefined || claim.sentMessageId !== undefined) {
+      throw new ConvexError("Only a claim you sent yourself can be reopened.");
+    }
+    await ctx.db.patch("claims", args.claimId, { state: "draft" });
+    await ctx.db.insert("claimEvents", {
+      claimId: args.claimId,
+      kind: "note",
+      payload: { note: "reopened for editing" },
+    });
+    const match = await ctx.db.get("matches", claim.matchId);
+    if (match !== null) await ctx.db.patch("matches", claim.matchId, { state: "claim_ready" });
+    return null;
+  },
+});
+
 /** Close the loop: the user marks a replied claim done. Owner-checked. */
 export const markClaimCompleted = mutation({
   args: { claimId: v.id("claims") },
@@ -619,6 +679,9 @@ export const claimForMatch = query({
     v.object({
       claim: schema.doc("claims"),
       events: v.array(schema.doc("claimEvents")),
+      /** True only when the saved recipient passes the owner's send
+       * allowlist. Everyone else sends the draft from their own email. */
+      canSendFromDesk: v.boolean(),
     }),
     v.null(),
   ),
@@ -634,6 +697,10 @@ export const claimForMatch = query({
       .query("claimEvents")
       .withIndex("by_claimId", (q) => q.eq("claimId", claim._id))
       .take(50);
-    return { claim, events };
+    return {
+      claim,
+      events,
+      canSendFromDesk: claim.recipient !== "" && isAllowedRecipient(claim.recipient),
+    };
   },
 });

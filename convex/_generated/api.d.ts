@@ -10,6 +10,8 @@
 
 import type * as ai from "../ai.js";
 import type * as auth from "../auth.js";
+import type * as billing from "../billing.js";
+import type * as board from "../board.js";
 import type * as claims from "../claims.js";
 import type * as crawl_cpsc from "../crawl/cpsc.js";
 import type * as crawl_detail from "../crawl/detail.js";
@@ -60,6 +62,8 @@ import type {
 declare const fullApi: ApiFromModules<{
   ai: typeof ai;
   auth: typeof auth;
+  billing: typeof billing;
+  board: typeof board;
   claims: typeof claims;
   "crawl/cpsc": typeof crawl_cpsc;
   "crawl/detail": typeof crawl_detail;
@@ -134,4 +138,5 @@ export declare const components: {
   crawlPool: import("@convex-dev/workpool/_generated/component.js").ComponentApi<"crawlPool">;
   llmPool: import("@convex-dev/workpool/_generated/component.js").ComponentApi<"llmPool">;
   agentmail: import("@agentmail/convex/_generated/component.js").ComponentApi<"agentmail">;
+  stripe: import("@convex-dev/stripe/_generated/component.js").ComponentApi<"stripe">;
 };

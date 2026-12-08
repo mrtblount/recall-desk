@@ -1,5 +1,6 @@
 import { httpRouter } from "convex/server";
 import { registerStaticRoutes } from "@convex-dev/static-hosting";
+import { registerRoutes as registerStripeRoutes } from "@convex-dev/stripe";
 import { components } from "./_generated/api";
 import { httpAction } from "./_generated/server";
 import { auth } from "./auth";
@@ -29,6 +30,11 @@ http.route({
     agentmail.handleWebhook(ctx as unknown as Parameters<typeof agentmail.handleWebhook>[0], req),
   ),
 });
+
+// Stripe webhooks: the component verifies the signature, dedupes by event
+// id and mirrors customers/subscriptions into its tables. Plans are read
+// from those tables (convex/billing.ts), so there is no handler code here.
+registerStripeRoutes(http, components.stripe, { webhookPath: "/stripe/webhook" });
 
 // Server-rendered public surface: recall pages, hubs, sitemap, robots.txt,
 // llms.txt, feeds, the JSON API and the MCP endpoint. Exact paths and
