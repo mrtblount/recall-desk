@@ -218,3 +218,4 @@ a.product-frame { cursor: pointer; }
 /* The static shell in index.html paints this same hero copy before React
    mounts; an entry animation here would replay over text already on screen. */
 .hero-copy { animation: none; }
+.plan-link { font: inherit; padding: 0; color: var(--ink); gap: 6px; }

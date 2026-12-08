@@ -222,6 +222,14 @@ function PlanCard({ plan }: { plan: PlanInfo | null | undefined }) {
   useEffect(() => {
     if (intent.checkout !== null) clearBillingParams();
   }, [intent.checkout]);
+  // Back from the billing portal via the back/forward cache: un-stick the button.
+  useEffect(() => {
+    const onShow = (e: PageTransitionEvent) => {
+      if (e.persisted) setPortalBusy(false);
+    };
+    window.addEventListener("pageshow", onShow);
+    return () => window.removeEventListener("pageshow", onShow);
+  }, []);
 
   // Arrived from the pricing page with a plan picked: go straight to
   // checkout as soon as the plan is known. Once per page load.
@@ -235,6 +243,18 @@ function PlanCard({ plan }: { plan: PlanInfo | null | undefined }) {
     }
     void upgrade(intent.upgrade);
   }, [plan, intent.upgrade, upgrade]);
+
+  const goToPortal = async () => {
+    setPortalError("");
+    setPortalBusy(true);
+    try {
+      const { url } = await openPortal({});
+      window.location.assign(url);
+    } catch (error) {
+      setPortalError(userMessage(error, "Billing could not be opened. Try again in a moment."));
+      setPortalBusy(false);
+    }
+  };
 
   if (plan === undefined || plan === null) {
     return (
@@ -285,21 +305,7 @@ function PlanCard({ plan }: { plan: PlanInfo | null | undefined }) {
           ) : null}
           {plan.canManageBilling && (
             <div className="plan-actions">
-              <button
-                className="button button--outline"
-                disabled={portalBusy}
-                onClick={async () => {
-                  setPortalError("");
-                  setPortalBusy(true);
-                  try {
-                    const { url } = await openPortal({});
-                    window.location.assign(url);
-                  } catch (error) {
-                    setPortalError(userMessage(error, "Billing could not be opened. Try again in a moment."));
-                    setPortalBusy(false);
-                  }
-                }}
-              >
+              <button className="button button--outline" disabled={portalBusy} onClick={() => void goToPortal()}>
                 {portalBusy ? "Opening…" : "Manage billing"}
               </button>
             </div>
@@ -318,6 +324,15 @@ function PlanCard({ plan }: { plan: PlanInfo | null | undefined }) {
           )}
           <UpgradeButtons plan={plan} checkout={checkout} />
           {plan.billingReady && <p className="plan-note"><a href="/pricing">Compare plans</a> · Cancel any time</p>}
+          {/* A past subscriber keeps access to their invoices and card details. */}
+          {plan.canManageBilling && (
+            <p className="plan-note">
+              <button className="text-link plan-link" disabled={portalBusy} onClick={() => void goToPortal()}>
+                {portalBusy ? "Opening…" : "Invoices and billing details"}
+              </button>
+            </p>
+          )}
+          {portalError && <p className="intake-status intake-status--error" role="alert">{portalError}</p>}
         </>
       )}
     </section>
