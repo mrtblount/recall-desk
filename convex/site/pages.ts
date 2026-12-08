@@ -179,6 +179,14 @@ export function recallPage(
     );
   }
 
+  // One plain line under the headline: who issued it, when, and what is
+  // on offer. The hazard itself has its own section directly below.
+  const ledeParts = [`Official ${agency} ${kind}, published ${longDate(recall.publishedAt)}.`];
+  if (recall.remedyOptions.length > 0) ledeParts.push(`Remedy offered: ${recall.remedyOptions.join(" or ").toLowerCase()}.`);
+  if (units !== "") ledeParts.push(recall.source === "fsis" ? `${units}.` : `${units} affected.`);
+  if (closed) ledeParts.push("This notice is now closed.");
+  const ledeLine = ledeParts.join(" ");
+
   const figure =
     image !== null
       ? `<figure class="figure"><img src="${esc(image)}" alt="${esc(recall.imageCaption ?? `Recalled product: ${title}`)}" loading="eager" decoding="async" referrerpolicy="no-referrer" /><figcaption>Official ${esc(agency)} photo${recall.imageCaption ? ` · ${esc(recall.imageCaption)}` : ""}</figcaption></figure>`
@@ -186,7 +194,7 @@ export function recallPage(
 
   const body = `<p class="eyebrow"><a href="/recalls">Recalls</a> / <a href="/recalls/${recall.source}">${esc(agency)}</a> / <time datetime="${isoDate(recall.publishedAt)}">${longDate(recall.publishedAt)}</time> ${statusTag(recall.status)}</p>
 <h1 class="page-title page-title--long">${esc(title)}</h1>
-<p class="lede hazard">${esc(hazardShort(recall.hazard, 240))}</p>
+<p class="lede">${esc(ledeLine)}</p>
 <div class="cols">
 <article>
 ${sections.join("\n")}

@@ -123,6 +123,8 @@ main{padding-block:34px 56px}
 .section p+p{margin-top:12px}
 .section ul,.section ol{padding-left:22px}
 .section li+li{margin-top:6px}
+.section .rows,.section .chips,.section .list{padding-left:0}
+.section .rows li+li,.section .chips li+li,.section .list li+li{margin-top:0}
 .aside{display:grid;gap:22px}
 .figure{background:#eeede7;border-radius:3px;padding:18px}
 .figure img{margin-inline:auto;max-height:320px;object-fit:contain;mix-blend-mode:multiply}
