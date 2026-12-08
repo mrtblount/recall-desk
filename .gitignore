@@ -44,3 +44,6 @@ coverage/
 
 # vercel cli project link (infra/apex-redirect)
 .vercel/
+
+# private launch kit (post drafts, listing images): not part of the public repo
+.claude/launch/
