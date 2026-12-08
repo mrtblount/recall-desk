@@ -10,7 +10,7 @@ import {
   type QueryCtx,
 } from "../_generated/server";
 import schema, { vRecallStatus, vSource } from "../schema";
-import { recallSlug } from "./text";
+import { monthKey, monthRange, recallSlug } from "./text";
 
 /**
  * Data behind the public, server-rendered surface: recall pages, hubs,
@@ -244,6 +244,39 @@ export const sitemapRange = internalQuery({
       rows: result.page.map((r) => ({ slug: r.slug, updatedAt: r.updatedAt })),
       nextCursor: result.isDone ? null : result.continueCursor,
     };
+  },
+});
+
+/**
+ * The months that actually have recalls, newest first ("2026-12", …). Old
+ * agency data is sparse (whole years are empty), and an archive or a sitemap
+ * that lists empty months hands crawlers pages with nothing on them. Reads
+ * one row per month found: each step jumps below the month it just saw.
+ */
+export const activeMonths = internalQuery({
+  args: { limit: v.number() },
+  returns: v.array(v.string()),
+  handler: async (ctx, args) => {
+    const limit = Math.min(Math.max(1, Math.floor(args.limit)), 600);
+    const keys: string[] = [];
+    let below = Number.MAX_SAFE_INTEGER;
+    while (keys.length < limit) {
+      const before = below;
+      const row = await ctx.db
+        .query("recallPages")
+        .withIndex("by_publishedAt", (q) => q.lt("publishedAt", before))
+        .order("desc")
+        .first();
+      if (row === null) break;
+      const key = monthKey(row.publishedAt);
+      const range = monthRange(key);
+      // A date outside the range month keys cover cannot be archived; stop
+      // rather than loop on it.
+      if (range === null) break;
+      keys.push(key);
+      below = range.start;
+    }
+    return keys;
   },
 });
 

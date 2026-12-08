@@ -236,3 +236,28 @@ test("the contact form's hourly brake answers busy instead of storing without li
   expect(outcome).toBe("busy");
   expect(await t.run(async (ctx) => (await ctx.db.query("contactMessages").collect()).length)).toBe(21);
 });
+
+test("the archive lists only months that have recalls, newest first, however sparse the old data is", async () => {
+  const t = convexTest(schema, modules);
+  await t.mutation(internal.recalls.upsertBatchFromCrawl, {
+    docs: [
+      doc({ sourceId: "a", contentHash: "a", publishedAt: Date.UTC(2026, 11, 3) }),
+      doc({ sourceId: "b", contentHash: "b", publishedAt: Date.UTC(2026, 11, 28, 23, 59) }),
+      doc({ sourceId: "c", contentHash: "c", publishedAt: Date.UTC(2026, 10, 30) }),
+      doc({ sourceId: "d", contentHash: "d", publishedAt: Date.UTC(2014, 1, 1) }),
+      doc({ sourceId: "e", contentHash: "e", publishedAt: Date.UTC(1998, 6, 15) }),
+    ],
+  });
+  expect(await t.query(internal.site.data.activeMonths, { limit: 600 })).toEqual([
+    "2026-12", "2026-11", "2014-02", "1998-07",
+  ]);
+  expect(await t.query(internal.site.data.activeMonths, { limit: 2 })).toEqual(["2026-12", "2026-11"]);
+  const december = await t.query(internal.site.data.month, { start: Date.UTC(2026, 11, 1), end: Date.UTC(2027, 0, 1) });
+  expect(december.map((r) => r.slug.slice(-1)).sort()).toEqual(["a", "b"]);
+  expect(await t.query(internal.site.data.activeMonths, { limit: 5 })).not.toContain("2020-01");
+});
+
+test("an empty corpus has no archive months", async () => {
+  const t = convexTest(schema, modules);
+  expect(await t.query(internal.site.data.activeMonths, { limit: 600 })).toEqual([]);
+});

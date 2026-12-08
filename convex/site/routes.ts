@@ -27,7 +27,7 @@ import {
   refundsPage,
   termsPage,
 } from "./staticPages";
-import { isLiveSource, isoDate, LIVE_SOURCES, monthKeysBetween, monthRange } from "./text";
+import { isLiveSource, isoDate, LIVE_SOURCES, monthRange } from "./text";
 
 /**
  * Every public, server-rendered route. Registered ABOVE the static catch-all
@@ -192,10 +192,10 @@ function wantsMarkdown(req: Request): boolean {
   return accept.includes("text/markdown") && !accept.includes("text/html");
 }
 
-async function archiveMonths(ctx: ActionCtx): Promise<string[]> {
-  const bounds = await ctx.runQuery(internal.site.data.bounds, {});
-  if (bounds === null) return [];
-  return monthKeysBetween(bounds.oldest, Math.max(bounds.newest, Date.now()));
+/** Months that have recalls, newest first. `limit` keeps the hubs cheap:
+ * they show the latest 18, while the archive and sitemap ask for all. */
+async function archiveMonths(ctx: ActionCtx, limit = 600): Promise<string[]> {
+  return await ctx.runQuery(internal.site.data.activeMonths, { limit });
 }
 
 function clampInt(value: string | null, fallback: number, min: number, max: number): number {
@@ -250,14 +250,10 @@ export function registerSiteRoutes(http: HttpRouter): void {
     method: "GET",
     handler: httpAction(async (ctx, req) => {
       const site = siteCtx(req);
-      const bounds = await ctx.runQuery(internal.site.data.bounds, {});
-      const firstYear = bounds === null ? new Date().getUTCFullYear() : new Date(bounds.oldest).getUTCFullYear();
-      const lastYear = Math.max(
-        new Date().getUTCFullYear(),
-        bounds === null ? 0 : new Date(bounds.newest).getUTCFullYear(),
-      );
+      // One file per year that has recalls; empty years are left out.
+      const years = [...new Set((await archiveMonths(ctx)).map((key) => key.slice(0, 4)))];
       const entries = [`<sitemap><loc>${esc(site.origin)}/sitemaps/pages.xml</loc></sitemap>`];
-      for (let year = lastYear; year >= firstYear; year--) {
+      for (const year of years) {
         entries.push(`<sitemap><loc>${esc(site.origin)}/sitemaps/recalls-${year}.xml</loc></sitemap>`);
       }
       return text(
@@ -358,7 +354,7 @@ export function registerSiteRoutes(http: HttpRouter): void {
       }
       const [items, months, stats] = await Promise.all([
         ctx.runQuery(internal.site.data.latest, { limit: 48 }),
-        archiveMonths(ctx),
+        archiveMonths(ctx, 19),
         ctx.runQuery(internal.site.data.corpusStats, {}),
       ]);
       return html(hubPage(site, { source: null, items, months, ...stats }));
@@ -378,7 +374,7 @@ export function registerSiteRoutes(http: HttpRouter): void {
       if (isLiveSource(rest)) {
         const [items, months, stats] = await Promise.all([
           ctx.runQuery(internal.site.data.latest, { source: rest, limit: 48 }),
-          archiveMonths(ctx),
+          archiveMonths(ctx, 19),
           ctx.runQuery(internal.site.data.corpusStats, {}),
         ]);
         return html(hubPage(site, { source: rest, items, months, ...stats }));
