@@ -4,12 +4,144 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="Live board of U.S. federal product recalls, updated around the clock. Add what you own — photo, paste, or forward a receipt — and get told the day something you have is recalled." />
+    <title>Recall Desk: recall alerts for the things you own</title>
+    <meta name="description" content="Recall Desk checks every new CPSC, FDA and USDA recall against the things you own and emails you the day one matches. Free recall board and search; free for up to %FREE_ITEM_LIMIT% items." />
+    <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1" />
+    <link rel="canonical" href="https://www.recalldesk.store/" />
+    <link rel="alternate" type="application/atom+xml" href="https://www.recalldesk.store/feed.xml" title="Recall Desk: latest recalls" />
+    <meta property="og:site_name" content="Recall Desk" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Recall Desk: you bought it, we watch it" />
+    <meta property="og:description" content="Recall alerts for the things you own. Every new CPSC, FDA and USDA recall is checked against your purchases, and you get an email the day one matches." />
+    <meta property="og:url" content="https://www.recalldesk.store/" />
+    <meta property="og:image" content="https://www.recalldesk.store/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Recall Desk. You bought it. We watch it." />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Recall Desk: you bought it, we watch it" />
+    <meta name="twitter:description" content="Recall alerts for the things you own. Every new CPSC, FDA and USDA recall is checked against your purchases." />
+    <meta name="twitter:image" content="https://www.recalldesk.store/og.png" />
+    <meta name="theme-color" content="#f6f5f0" />
     <meta name="color-scheme" content="light dark" />
-    <title>Recall Desk. — You bought it. We watch it.</title>
+    <script type="application/ld+json">
+      [
+        {
+          "@context": "https://schema.org",
+          "@type": "WebSite",
+          "name": "Recall Desk",
+          "url": "https://www.recalldesk.store/",
+          "description": "Recall alerts for the things you own, from official CPSC, FDA and USDA-FSIS recall notices.",
+          "potentialAction": {
+            "@type": "SearchAction",
+            "target": {
+              "@type": "EntryPoint",
+              "urlTemplate": "https://www.recalldesk.store/recalls?q={search_term_string}"
+            },
+            "query-input": "required name=search_term_string"
+          }
+        },
+        {
+          "@context": "https://schema.org",
+          "@type": "Organization",
+          "name": "Recall Desk",
+          "url": "https://www.recalldesk.store/",
+          "logo": "https://www.recalldesk.store/favicon.svg",
+          "sameAs": ["https://github.com/mrtblount/recall-desk"]
+        },
+        {
+          "@context": "https://schema.org",
+          "@type": "SoftwareApplication",
+          "name": "Recall Desk",
+          "applicationCategory": "LifestyleApplication",
+          "operatingSystem": "Web",
+          "url": "https://www.recalldesk.store/",
+          "description": "Watches U.S. recall feeds from the CPSC, FDA and USDA-FSIS against the things you own, emails you when one matches, and helps you claim the remedy.",
+          "offers": [
+            { "@type": "Offer", "name": "Free", "price": "0", "priceCurrency": "USD" },
+            { "@type": "Offer", "name": "Plus (monthly)", "price": "%PLUS_MONTHLY%", "priceCurrency": "USD" },
+            { "@type": "Offer", "name": "Plus (yearly)", "price": "%PLUS_YEARLY%", "priceCurrency": "USD" }
+          ]
+        }
+      ]
+    </script>
+    <script>
+      // A returning, signed-in visitor (or anyone heading to the desk) is
+      // about to see the app, not the marketing hero: don't flash it first.
+      try {
+        if (localStorage.getItem("rd:signedIn") === "1" || location.hash === "#desk") {
+          document.documentElement.classList.add("rd-app");
+        }
+      } catch (e) {}
+    </script>
+    <style>
+      .rd-app .prerender { visibility: hidden; }
+      .prerender-more { padding-block: 8px 48px; max-width: 760px; }
+      .prerender-more h2 { font: 800 34px/1.1 var(--display); margin-top: 34px; }
+      .prerender-more p, .prerender-more ul, .prerender-more ol { margin-top: 12px; line-height: 1.6; }
+      .prerender-more a { text-decoration: underline; text-underline-offset: 3px; }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <!--
+        Readable without JavaScript, for search crawlers and AI agents. It
+        mirrors the app's own header and hero, so when React mounts and
+        replaces it, a person sees no change above the fold.
+      -->
+      <div class="prerender">
+        <div class="wrap">
+          <header class="site-header">
+            <a class="brand" href="/" aria-label="Recall Desk home">
+              <svg class="brand-mark" viewBox="0 0 32 42" aria-hidden="true"><path d="M5 10 26 2v30L5 40Z" /><path class="fold" d="m9 31 12-4V13" /></svg>Recall Desk.
+            </a>
+            <nav class="main-nav" aria-label="Main navigation">
+              <a class="nav-link" href="/recalls">Latest recalls</a>
+              <a class="nav-link" href="/about">How it works</a>
+              <a class="nav-link" href="/pricing">Pricing</a>
+              <a class="nav-link" href="/#desk">My desk</a>
+            </nav>
+            <div class="header-actions">
+              <a class="button" href="/#desk">Get started <svg class="arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M6 6h12v12" /></svg></a>
+            </div>
+          </header>
+          <main>
+            <section class="hero" aria-labelledby="prerender-heading">
+              <div class="hero-copy">
+                <p class="eyebrow"><span class="orange-square" aria-hidden="true"></span>A little less to worry about</p>
+                <h1 id="prerender-heading"><span>You bought it.</span><span>We watch it.</span></h1>
+                <p class="hero-description">Recall alerts for the things you own. Add a receipt — photo, paste or email. We watch for recalls and prepare your claim for approval.</p>
+                <div class="hero-ctas">
+                  <a class="button button--orange" href="/#desk">Watch my purchases <svg class="arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M6 6h12v12" /></svg></a>
+                  <a class="text-link" href="/recalls">Browse recalls <svg class="arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v15m-6-6 6 6 6-6" /></svg></a>
+                </div>
+                <p class="hero-note">Your receipts in. One less thing on your mind.</p>
+              </div>
+            </section>
+            <section class="prerender-more">
+              <h2>How Recall Desk works</h2>
+              <ol>
+                <li><strong>Add what you own.</strong> A photo of a receipt, pasted order text, a typed-in item, or receipts forwarded by email.</li>
+                <li><strong>We watch for a match.</strong> Every new recall from the U.S. Consumer Product Safety Commission (CPSC), the Food and Drug Administration (FDA) and USDA-FSIS is checked against your items. You get an email the day one matches.</li>
+                <li><strong>Claim your remedy.</strong> Your desk shows the steps the company requires and drafts the claim for you to review and send.</li>
+              </ol>
+              <h2>The public recall board</h2>
+              <p>Every recall is free to browse and search, with no account: <a href="/recalls">latest recalls</a>, <a href="/recalls/cpsc">CPSC product recalls</a>, <a href="/recalls/fda">FDA food and drug recalls</a>, <a href="/recalls/fsis">USDA meat and poultry recalls</a> and <a href="/recalls/archive">recalls by month</a>. Each page shows the official notice text and links to the source.</p>
+              <h2>Pricing</h2>
+              <p>Free for up to %FREE_ITEM_LIMIT% items. Plus is $%PLUS_MONTHLY% a month or $%PLUS_YEARLY% a year, watches up to %PLUS_ITEM_LIMIT% items and drafts your claim emails. <a href="/pricing">See pricing</a>.</p>
+              <h2>More</h2>
+              <ul>
+                <li><a href="/about">How it works and common questions</a></li>
+                <li><a href="/guides">Recall guides: checking for a recall and claiming a refund</a></li>
+                <li><a href="/developers">Free recall API and MCP server for developers and AI agents</a></li>
+                <li><a href="/privacy">Privacy</a>, <a href="/terms">terms</a> and <a href="/contact">contact</a></li>
+              </ul>
+              <p>Recall Desk is an independent service and is not affiliated with the CPSC, FDA or USDA.</p>
+            </section>
+          </main>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

@@ -4,6 +4,8 @@ import { useAction, useMutation, usePaginatedQuery, useQuery } from "convex/reac
 import type { FunctionReturnType } from "convex/server";
 import { api } from "../convex/_generated/api";
 import type { Doc, Id } from "../convex/_generated/dataModel";
+import { FREE_ITEM_LIMIT, PLUS_ITEM_LIMIT, PLUS_PRICE_USD, type BillingInterval } from "../convex/plans";
+import { displayTitle } from "../convex/site/text";
 import heroCollage from "./assets/hero-collage.webp";
 import { ImagePrepError, prepareReceiptImage } from "./lib/imagePrep";
 import { prefillFor } from "./lib/prefill";
@@ -18,6 +20,9 @@ const SOURCE_LABEL: Record<Doc<"recalls">["source"], string> = {
 };
 
 type Recall = Doc<"recalls">;
+/** A recall plus the slug of its own page (/recalls/<slug>). */
+type Listed = { slug: string; recall: Recall };
+type PlanInfo = NonNullable<FunctionReturnType<typeof api.billing.myPlan>>;
 
 function fmtDate(ts: number): string {
   return new Date(ts)
@@ -44,14 +49,6 @@ function remedyLabel(recall: Recall): string {
   return recall.remedyOptions.length > 0
     ? `${recall.remedyOptions[0]} available`
     : "See official notice";
-}
-
-function unitsLabel(unitsText: string): string {
-  const trimmed = unitsText.replace(/\s*\(.*$/, "").trim();
-  if (trimmed.length === 0) return "";
-  return /^(about|approximately)?[\s\d.,]*\d\s*(million|billion)?$/i.test(trimmed)
-    ? `${trimmed} units`
-    : trimmed;
 }
 
 const Arrow = () => (
@@ -81,7 +78,7 @@ function IconDefs() {
 }
 
 const Brand = () => (
-  <a className="brand" href="#top" aria-label="Recall Desk home">
+  <a className="brand" href="/#top" aria-label="Recall Desk home">
     <svg className="brand-mark" aria-hidden="true"><use href="#brand-symbol" /></svg>Recall Desk.
   </a>
 );
@@ -125,6 +122,206 @@ function entryLabel(sourceMessageId: string): string {
 }
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+/** One sentence for what a receipt intake did, including what the plan had no room for. */
+function intakeSummary(
+  out: { itemsCreated: number; skippedForLimit: number; limitMessage: string | null },
+  added: string,
+  none: string,
+): string {
+  if (out.skippedForLimit === 0) return out.itemsCreated > 0 ? added : none;
+  const fit = out.itemsCreated > 0 ? `${added} ` : "";
+  return `${fit}${plural(out.skippedForLimit, "more item")} did not fit. ${out.limitMessage ?? ""}`.trim();
+}
+
+/** "?upgrade=yearly" arrives from the pricing page; "?checkout=…" is the
+ * return from Stripe. Both are read once, at load. */
+type BillingIntent = { upgrade: BillingInterval | null; checkout: "success" | "cancelled" | null };
+function readBillingIntent(): BillingIntent {
+  const params = new URLSearchParams(location.search);
+  const upgrade = params.get("upgrade");
+  const checkout = params.get("checkout");
+  return {
+    upgrade: upgrade === "monthly" || upgrade === "yearly" ? upgrade : null,
+    checkout: checkout === "success" || checkout === "cancelled" ? checkout : null,
+  };
+}
+/** Drop the billing parameters without adding a history entry, so Back from
+ * Stripe lands on a plain desk rather than bouncing forward into checkout. */
+function clearBillingParams() {
+  const url = new URL(location.href);
+  if (!url.searchParams.has("upgrade") && !url.searchParams.has("checkout")) return;
+  url.searchParams.delete("upgrade");
+  url.searchParams.delete("checkout");
+  history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+}
+
+const shortDate = (ms: number) =>
+  new Date(ms).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
+
+/** Starting checkout is the same call from the plan card and the claim screen. */
+function useCheckout() {
+  const startCheckout = useAction(api.billing.startCheckout);
+  const [busy, setBusy] = useState<BillingInterval | null>(null);
+  const [error, setError] = useState("");
+  // A page restored from the back/forward cache (Back from Stripe) must not
+  // come back frozen on "Opening checkout…".
+  useEffect(() => {
+    const onShow = (e: PageTransitionEvent) => {
+      if (e.persisted) setBusy(null);
+    };
+    window.addEventListener("pageshow", onShow);
+    return () => window.removeEventListener("pageshow", onShow);
+  }, []);
+  const upgrade = async (interval: BillingInterval) => {
+    setError("");
+    setBusy(interval);
+    try {
+      const { url } = await startCheckout({ interval });
+      clearBillingParams();
+      window.location.assign(url);
+    } catch (error) {
+      setError(userMessage(error, "Checkout could not be started. Try again in a moment."));
+      setBusy(null);
+    }
+  };
+  return { upgrade, busy, error };
+}
+
+/** The two ways to buy Plus, or an honest "not yet" when billing is not live. */
+function UpgradeButtons({ plan, checkout }: { plan: PlanInfo; checkout: ReturnType<typeof useCheckout> }) {
+  if (!plan.billingReady) {
+    return <p className="plan-note">Plus opens soon. <a href="/pricing">See what it includes</a>.</p>;
+  }
+  return (
+    <>
+      <div className="plan-actions">
+        <button className="button button--orange" disabled={checkout.busy !== null} onClick={() => void checkout.upgrade("yearly")}>
+          {checkout.busy === "yearly" ? "Opening checkout…" : `Plus for $${PLUS_PRICE_USD.yearly} a year`}
+        </button>
+        <button className="button button--outline" disabled={checkout.busy !== null} onClick={() => void checkout.upgrade("monthly")}>
+          {checkout.busy === "monthly" ? "Opening checkout…" : `$${PLUS_PRICE_USD.monthly} monthly`}
+        </button>
+      </div>
+      {checkout.error && <p className="intake-status intake-status--error" role="alert">{checkout.error}</p>}
+    </>
+  );
+}
+
+/** Plan, usage and billing for the signed-in desk. */
+function PlanCard({ plan }: { plan: PlanInfo | null | undefined }) {
+  const openPortal = useAction(api.billing.openBillingPortal);
+  const checkout = useCheckout();
+  const [intent] = useState(readBillingIntent);
+  const [portalBusy, setPortalBusy] = useState(false);
+  const [portalError, setPortalError] = useState("");
+  const autoStarted = useRef(false);
+
+  // Back from Stripe: the notice is in state now, so tidy the address bar.
+  useEffect(() => {
+    if (intent.checkout !== null) clearBillingParams();
+  }, [intent.checkout]);
+
+  // Arrived from the pricing page with a plan picked: go straight to
+  // checkout as soon as the plan is known. Once per page load.
+  const { upgrade } = checkout;
+  useEffect(() => {
+    if (autoStarted.current || intent.upgrade === null || plan === undefined || plan === null) return;
+    autoStarted.current = true;
+    if (plan.plan === "plus" || !plan.billingReady) {
+      clearBillingParams();
+      return;
+    }
+    void upgrade(intent.upgrade);
+  }, [plan, intent.upgrade, upgrade]);
+
+  if (plan === undefined || plan === null) {
+    return (
+      <section className="desk-card plan-card" aria-labelledby="plan-label">
+        <span className="detail-label" id="plan-label">Your plan</span>
+        <p className="plan-note">Checking your plan…</p>
+      </section>
+    );
+  }
+
+  const isPlus = plan.plan === "plus";
+  const used = plan.itemsUsed > 100 ? "100+" : String(plan.itemsUsed);
+  const percent = Math.min(100, Math.round((plan.itemsUsed / plan.itemLimit) * 100));
+  const sub = plan.subscription;
+
+  return (
+    <section className="desk-card plan-card" aria-labelledby="plan-label">
+      <span className="detail-label" id="plan-label">Your plan</span>
+      <p className="plan-line">
+        <strong>{isPlus ? "Plus" : "Free"}</strong>
+        <span>{used} of {plan.itemLimit.toLocaleString("en-US")} items</span>
+      </p>
+      <div className="plan-meter" role="img" aria-label={`${used} of ${plan.itemLimit} items used`}>
+        <span style={{ width: `${percent}%` }} className={plan.full ? "is-full" : undefined} />
+      </div>
+
+      {intent.checkout === "success" && (
+        <p className="plan-note plan-note--good" role="status">
+          {isPlus ? "You're on Plus. Thank you." : "Payment received. Your desk is being upgraded; this takes a few seconds."}
+        </p>
+      )}
+      {intent.checkout === "cancelled" && !isPlus && (
+        <p className="plan-note" role="status">Checkout was cancelled. Nothing was charged, and your desk is still on Free.</p>
+      )}
+
+      {isPlus ? (
+        <>
+          {plan.complimentary ? (
+            <p className="plan-note">Plus is on the house for this account.</p>
+          ) : sub !== null ? (
+            <p className="plan-note">
+              {sub.status === "past_due"
+                ? "Your last payment did not go through. Update your card to keep Plus."
+                : sub.cancelAtPeriodEnd
+                  ? `Plus ends on ${shortDate(sub.periodEndsAt)}. You will not be charged again.`
+                  : `Renews on ${shortDate(sub.periodEndsAt)}.`}
+            </p>
+          ) : null}
+          {plan.canManageBilling && (
+            <div className="plan-actions">
+              <button
+                className="button button--outline"
+                disabled={portalBusy}
+                onClick={async () => {
+                  setPortalError("");
+                  setPortalBusy(true);
+                  try {
+                    const { url } = await openPortal({});
+                    window.location.assign(url);
+                  } catch (error) {
+                    setPortalError(userMessage(error, "Billing could not be opened. Try again in a moment."));
+                    setPortalBusy(false);
+                  }
+                }}
+              >
+                {portalBusy ? "Opening…" : "Manage billing"}
+              </button>
+            </div>
+          )}
+          {portalError && <p className="intake-status intake-status--error" role="alert">{portalError}</p>}
+        </>
+      ) : (
+        <>
+          <p className="plan-note">
+            {plan.full
+              ? `Your free desk is full. Plus watches up to ${PLUS_ITEM_LIMIT.toLocaleString("en-US")} things and drafts the claim when one is recalled.`
+              : `Plus watches up to ${PLUS_ITEM_LIMIT.toLocaleString("en-US")} things and drafts the claim when one is recalled.`}
+          </p>
+          {intent.upgrade !== null && checkout.busy !== null && (
+            <p className="plan-note" role="status">Taking you to checkout…</p>
+          )}
+          <UpgradeButtons plan={plan} checkout={checkout} />
+          {plan.billingReady && <p className="plan-note"><a href="/pricing">Compare plans</a> · Cancel any time</p>}
+        </>
+      )}
+    </section>
+  );
+}
 
 /** Email → 8-digit code, both through Convex Auth. Shown on the desk page when signed out. */
 function SignInForms() {
@@ -316,9 +513,11 @@ function IntakePanel({ ingestAddress, autoFocusPhoto }: { ingestAddress: string 
       setBusy("Reading your photos…");
       const out = await ingestUploaded({ storageIds });
       setMsg(
-        out.itemsCreated > 0
-          ? `Added ${plural(out.itemsCreated, "item")} from your photos.`
-          : "No products found in those photos — try a flatter, brighter shot.",
+        intakeSummary(
+          out,
+          `Added ${plural(out.itemsCreated, "item")} from your photos.`,
+          "No products found in those photos — try a flatter, brighter shot.",
+        ),
       );
     } catch (error) {
       setErr(error instanceof ImagePrepError ? error.userMessage : userMessage(error, "Upload failed."));
@@ -334,9 +533,7 @@ function IntakePanel({ ingestAddress, autoFocusPhoto }: { ingestAddress: string 
     try {
       const out = await ingestPasted({ text: paste });
       setMsg(
-        out.itemsCreated > 0
-          ? `Added ${plural(out.itemsCreated, "item")}.`
-          : "No purchased items found in that text.",
+        intakeSummary(out, `Added ${plural(out.itemsCreated, "item")}.`, "No purchased items found in that text."),
       );
       setPaste("");
     } catch (error) {
@@ -544,6 +741,7 @@ function DeskSignedIn({ desk, autoFocusPhoto, onOpenRemedy, onOpenClaim, onSampl
   const matches = useQuery(api.match.myMatches);
   const dismissMatch = useMutation(api.match.dismissMatch);
   const claims = useQuery(api.claims.myClaims);
+  const plan = useQuery(api.billing.myPlan);
   const matchCount = matches?.length ?? desk.matchesCount;
   const itemCount = desk.itemsCount > 100 ? "100+" : String(items?.length ?? desk.itemsCount);
 
@@ -558,7 +756,10 @@ function DeskSignedIn({ desk, autoFocusPhoto, onOpenRemedy, onOpenClaim, onSampl
         </p>
       </div>
       <div className="desk-grid">
-        <IntakePanel ingestAddress={desk.ingestAddress} autoFocusPhoto={autoFocusPhoto} />
+        <div className="desk-side">
+          <IntakePanel ingestAddress={desk.ingestAddress} autoFocusPhoto={autoFocusPhoto} />
+          <PlanCard plan={plan} />
+        </div>
         <div className="desk-main">
           <section className="desk-section" aria-labelledby="matches-label">
             <span className="detail-label" id="matches-label" style={{ color: "var(--orange)" }} aria-live="polite">
@@ -741,11 +942,16 @@ function DeskPage({ desk, autoFocusPhoto, onOpenRemedy, onOpenClaim, onSampleCla
           <h1>Your desk.<br />One sign-in away.</h1>
         </div>
         <div className="desk-signin">
+          {readBillingIntent().upgrade !== null && (
+            <p className="plan-note plan-note--good" role="status">
+              Sign in, or create your desk, and we will take you straight to checkout for Plus.
+            </p>
+          )}
           <SignInForms />
           <ol className="sample-timeline">
             <li><span>01</span><div><strong>Add what you own</strong><small>A photo, pasted text, a forwarded receipt — or just type it in.</small></div></li>
             <li><span>02</span><div><strong>We watch every recall</strong><small>CPSC, FDA and USDA-FSIS, checked against your desk around the clock.</small></div></li>
-            <li><span>03</span><div><strong>Approve the prepared claim</strong><small>We draft it from the official notice. Nothing sends without you.</small></div></li>
+            <li><span>03</span><div><strong>Claim your remedy</strong><small>We lay out the steps and draft the claim. You review and send it.</small></div></li>
           </ol>
         </div>
       </>
@@ -901,7 +1107,7 @@ function RemedyScreen({ matchId, userEmail }: { matchId: Id<"matches">; userEmai
 }
 
 const CLAIM_STATE_LABEL: Record<string, string> = {
-  draft: "Draft — needs your approval",
+  draft: "Draft — review and send",
   approved: "Approved, queued to send",
   sending: "Sending…",
   sent: "Sent — awaiting a reply",
@@ -929,23 +1135,79 @@ const EVENT_LABEL: Record<string, string> = {
   note: "Note",
 };
 
+/** A mailto: link that opens the reviewed claim in the user's own mail app. */
+function mailtoHref(to: string, subject: string, body: string): string {
+  const enc = (text: string) => encodeURIComponent(text.replace(/\r?\n/g, "\r\n"));
+  const address = encodeURIComponent(to.trim()).replace(/%40/g, "@");
+  return `mailto:${address}?subject=${enc(subject)}&body=${enc(body)}`;
+}
+
 function ClaimScreen({ matchId }: { matchId: Id<"matches"> }) {
   const data = useQuery(api.claims.claimForMatch, { matchId });
   const remedy = useQuery(api.remedy.remedyForMatch, { matchId });
+  const plan = useQuery(api.billing.myPlan);
   const draftClaim = useAction(api.claims.draftClaim);
   const editDraft = useMutation(api.claims.editClaimDraft);
   const approve = useMutation(api.claims.approveClaim);
+  const markSent = useMutation(api.claims.markClaimSentByUser);
+  const reopen = useMutation(api.claims.reopenSelfSentClaim);
   const markCompleted = useMutation(api.claims.markClaimCompleted);
-  const [busy, setBusy] = useState(false);
+  const checkout = useCheckout();
+  const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
+  const [copied, setCopied] = useState(false);
   const [recipient, setRecipient] = useState<string | null>(null);
   const [subject, setSubject] = useState<string | null>(null);
   const [body, setBody] = useState<string | null>(null);
 
-  if (data === undefined) return <p className="dialog-muted">Loading…</p>;
+  if (data === undefined || plan === undefined) return <p className="dialog-muted">Loading…</p>;
   const portalUrl = remedy?.recall?.remedyUrl ?? null;
+  const officialUrl = remedy?.recall?.url ?? null;
+
+  /** Run one button's work with shared busy/error handling. */
+  const run = async (label: string, work: () => Promise<void>, fallback: string) => {
+    setBusy(label);
+    setError("");
+    try {
+      await work();
+    } catch (error) {
+      setError(userMessage(error, fallback));
+    } finally {
+      setBusy("");
+    }
+  };
 
   if (data === null) {
+    // Drafting is the Plus feature. Free keeps everything needed to claim by hand.
+    if (plan === null || plan.plan !== "plus") {
+      return (
+        <>
+          <h2 id="dialog-title">Let Plus<br />write it.</h2>
+          <p>
+            On Plus, Recall Desk drafts this claim email from your purchase and
+            the recall's own instructions. You review it, then send it from
+            your own email.
+          </p>
+          <p className="dialog-muted">
+            Everything you need to claim is already yours on Free: the official
+            notice{portalUrl ? " and the manufacturer's remedy page are" : " is"} linked below.
+          </p>
+          <div className="dialog-actions">
+            {portalUrl && (
+              <a className="button button--outline" href={portalUrl} target="_blank" rel="noopener noreferrer">
+                Remedy page <Arrow /><span className="sr-only"> (opens in a new tab)</span>
+              </a>
+            )}
+            {officialUrl && (
+              <a className="button button--outline" href={officialUrl} target="_blank" rel="noopener noreferrer">
+                Official notice<span className="sr-only"> (opens in a new tab)</span>
+              </a>
+            )}
+          </div>
+          {plan !== null && <UpgradeButtons plan={plan} checkout={checkout} />}
+        </>
+      );
+    }
     return (
       <>
         <h2 id="dialog-title">Your claim,<br />ready to review.</h2>
@@ -959,26 +1221,24 @@ function ClaimScreen({ matchId }: { matchId: Id<"matches"> }) {
         <p>
           We'll draft the claim email from your receipt, the official recall
           notice's own instructions, and the manufacturer's remedy page —
-          carrying out the stated steps, not just asking about them. Nothing
-          is sent until you approve it.
+          carrying out the stated steps, not just asking about them. You
+          review it and send it yourself.
         </p>
         <div className="dialog-actions">
           <button
             className="button button--orange"
-            disabled={busy}
-            onClick={async () => {
-              setBusy(true);
-              setError("");
-              try {
-                await draftClaim({ matchId });
-              } catch {
-                setError("Couldn't draft right now — try again in a moment.");
-              } finally {
-                setBusy(false);
-              }
-            }}
+            disabled={busy !== ""}
+            onClick={() =>
+              void run(
+                "draft",
+                async () => {
+                  await draftClaim({ matchId });
+                },
+                "Couldn't draft right now — try again in a moment.",
+              )
+            }
           >
-            {busy ? "Drafting…" : "Draft my claim"} <Arrow />
+            {busy === "draft" ? "Drafting…" : "Draft my claim"} <Arrow />
           </button>
         </div>
         {error && <p className="dialog-muted" role="alert">{error}</p>}
@@ -986,8 +1246,11 @@ function ClaimScreen({ matchId }: { matchId: Id<"matches"> }) {
     );
   }
 
-  const { claim, events } = data;
+  const { claim, events, canSendFromDesk } = data;
   const editable = claim.state === "draft";
+  // Sent from the user's own mail app: nothing went through Recall Desk, so
+  // there is no thread, and replies arrive in the user's own inbox.
+  const selfSent = claim.state === "sent" && claim.threadId === undefined;
   const recipientValue = recipient ?? claim.recipient;
   const subjectValue = subject ?? claim.draftSubject;
   const bodyValue = body ?? claim.draftBody;
@@ -995,6 +1258,12 @@ function ClaimScreen({ matchId }: { matchId: Id<"matches"> }) {
     recipientValue !== claim.recipient ||
     subjectValue !== claim.draftSubject ||
     bodyValue !== claim.draftBody;
+  const save = async () => {
+    if (dirty) {
+      await editDraft({ claimId: claim._id, recipient: recipientValue, draftSubject: subjectValue, draftBody: bodyValue });
+    }
+  };
+  const working = busy !== "";
 
   return (
     <>
@@ -1005,7 +1274,7 @@ function ClaimScreen({ matchId }: { matchId: Id<"matches"> }) {
             <span className="detail-label">To</span>
             <div className="search-row"><div className="search-box">
               <label htmlFor="claim-to" className="sr-only">Recipient</label>
-              <input id="claim-to" type="email" placeholder="claims contact email" value={recipientValue} onChange={(e) => setRecipient(e.target.value)} />
+              <input id="claim-to" type="email" placeholder="the company's claims address, from the notice" value={recipientValue} onChange={(e) => setRecipient(e.target.value)} />
             </div></div>
           </div>
           <div className="detail-block">
@@ -1029,38 +1298,84 @@ function ClaimScreen({ matchId }: { matchId: Id<"matches"> }) {
           <div className="dialog-actions">
             <button
               className="button button--orange"
-              disabled={busy}
-              onClick={async () => {
-                setBusy(true);
-                setError("");
-                try {
-                  if (dirty) {
-                    await editDraft({ claimId: claim._id, recipient: recipientValue, draftSubject: subjectValue, draftBody: bodyValue });
-                  }
-                  await approve({ claimId: claim._id });
-                } catch {
-                  setError("Couldn't send — check the recipient address and try again.");
-                } finally {
-                  setBusy(false);
-                }
-              }}
+              disabled={working}
+              onClick={() =>
+                void run(
+                  "open",
+                  async () => {
+                    await save();
+                    window.location.href = mailtoHref(recipientValue, subjectValue, bodyValue);
+                  },
+                  "Couldn't save your edits — try again.",
+                )
+              }
             >
-              {busy ? "Sending…" : "Approve & send"} <Arrow />
+              {busy === "open" ? "Opening…" : "Open in my email"} <Arrow />
+            </button>
+            <button
+              className="button button--outline"
+              disabled={working}
+              onClick={() =>
+                void run(
+                  "copy",
+                  async () => {
+                    await navigator.clipboard.writeText(bodyValue);
+                    setCopied(true);
+                    window.setTimeout(() => setCopied(false), 2000);
+                  },
+                  "Couldn't copy — select the message and copy it by hand.",
+                )
+              }
+            >
+              {copied ? "Copied" : "Copy message"}
             </button>
             {dirty && (
+              <button className="button button--outline" disabled={working} onClick={() => void run("save", save, "Couldn't save your edits — try again.")}>
+                Save draft
+              </button>
+            )}
+          </div>
+          <div className="dialog-actions">
+            <button
+              className="button button--outline"
+              disabled={working}
+              onClick={() =>
+                void run(
+                  "sent",
+                  async () => {
+                    await save();
+                    await markSent({ claimId: claim._id });
+                  },
+                  "Couldn't update the claim — try again.",
+                )
+              }
+            >
+              {busy === "sent" ? "Saving…" : "I've sent it"}
+            </button>
+            {canSendFromDesk && (
               <button
                 className="button button--outline"
-                disabled={busy}
-                onClick={() => void editDraft({ claimId: claim._id, recipient: recipientValue, draftSubject: subjectValue, draftBody: bodyValue })}
+                disabled={working}
+                onClick={() =>
+                  void run(
+                    "approve",
+                    async () => {
+                      await save();
+                      await approve({ claimId: claim._id });
+                    },
+                    "Couldn't send — check the recipient address and try again.",
+                  )
+                }
               >
-                Save draft
+                {busy === "approve" ? "Sending…" : "Send from Recall Desk"}
               </button>
             )}
           </div>
           {error && <p className="dialog-muted" role="alert">{error}</p>}
           <p className="dialog-muted">
-            Nothing sends without your approval. During the hackathon, sends
-            are restricted to owner-controlled addresses.
+            Send it from your own email so the company replies straight to
+            you, then mark it sent to keep your timeline. If your mail app
+            opens with the message cut short, use Copy message and paste it in.
           </p>
         </>
       ) : (
@@ -1070,47 +1385,69 @@ function ClaimScreen({ matchId }: { matchId: Id<"matches"> }) {
               {claim.state === "approved" ? "Queued to send…" : "Sending…"}
             </p>
           )}
+          {selfSent && (
+            <p className="dialog-muted" role="status">
+              You sent this from your own email, so the company's reply will
+              arrive in your own inbox.
+            </p>
+          )}
           <div className="detail-block">
             <span className="detail-label">To</span>
-            <p>{claim.recipient}</p>
+            <p>{claim.recipient || "(no address saved)"}</p>
           </div>
           <div className="detail-block">
             <span className="detail-label">Subject</span>
             <p>{claim.draftSubject}</p>
           </div>
-          {claim.state === "replied" && (
+          {(claim.state === "replied" || selfSent) && (
             <div className="dialog-actions">
               <button
                 className="button button--outline"
-                onClick={() => void markCompleted({ claimId: claim._id })}
+                disabled={working}
+                onClick={() => void run("done", async () => { await markCompleted({ claimId: claim._id }); }, "Couldn't update the claim — try again.")}
               >
                 Mark resolved
               </button>
+              {selfSent && (
+                <button
+                  className="button button--outline"
+                  disabled={working}
+                  onClick={() => void run("reopen", async () => { await reopen({ claimId: claim._id }); }, "Couldn't reopen the draft — try again.")}
+                >
+                  Not sent yet — edit the draft
+                </button>
+              )}
             </div>
           )}
+          {error && <p className="dialog-muted" role="alert">{error}</p>}
         </>
       )}
       {events.length > 0 && (
         <div className="detail-block">
           <span className="detail-label">Timeline</span>
           <ul className="sample-timeline" aria-live="polite">
-            {events.map((event) => (
-              <li key={event._id}>
-                <span aria-hidden="true">{event.kind === "inbound_reply" ? "↩" : "✓"}</span>
-                <div>
-                  <strong>{EVENT_LABEL[event.kind] ?? event.kind}</strong>
-                  <small>
-                    {new Date(event._creationTime).toLocaleString()}
-                    {event.kind === "inbound_reply" && (event.payload as { preview?: string } | undefined)?.preview
-                      ? ` — "${String((event.payload as { preview?: string }).preview).slice(0, 140)}"`
-                      : ""}
-                    {event.kind === "send_failed" && (event.payload as { error?: string } | undefined)?.error
-                      ? ` — ${String((event.payload as { error?: string }).error).slice(0, 120)}`
-                      : ""}
-                  </small>
-                </div>
-              </li>
-            ))}
+            {events.map((event) => {
+              const payload = (event.payload ?? {}) as { preview?: string; error?: string; via?: string; note?: string };
+              const label =
+                event.kind === "sent" && payload.via === "own_email"
+                  ? "Sent by you, from your own email"
+                  : event.kind === "note" && payload.note
+                    ? `Note: ${payload.note}`
+                    : (EVENT_LABEL[event.kind] ?? event.kind);
+              return (
+                <li key={event._id}>
+                  <span aria-hidden="true">{event.kind === "inbound_reply" ? "↩" : "✓"}</span>
+                  <div>
+                    <strong>{label}</strong>
+                    <small>
+                      {new Date(event._creationTime).toLocaleString()}
+                      {event.kind === "inbound_reply" && payload.preview ? ` — "${String(payload.preview).slice(0, 140)}"` : ""}
+                      {event.kind === "send_failed" && payload.error ? ` — ${sendFailureText(String(payload.error))}` : ""}
+                    </small>
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         </div>
       )}
@@ -1118,114 +1455,59 @@ function ClaimScreen({ matchId }: { matchId: Id<"matches"> }) {
   );
 }
 
+/** A send failure in words a person can act on; the raw error stays in the logs. */
+function sendFailureText(error: string): string {
+  if (/allowlist/i.test(error)) return "Recall Desk can't send to that address. Send it from your own email instead.";
+  return error.slice(0, 120);
+}
+
 type Screen =
   | { kind: "welcome" } | { kind: "claim" } | { kind: "approve" }
-  | { kind: "about" } | { kind: "privacy" } | { kind: "sources" }
-  | { kind: "recall"; recall: Recall }
   | { kind: "remedy"; matchId: Id<"matches"> }
   | { kind: "claimReal"; matchId: Id<"matches"> };
 
-function RecallCard({ recall, onShow }: { recall: Recall; onShow: () => void }) {
+function RecallCard({ slug, recall }: Listed) {
+  const href = `/recalls/${slug}`;
+  const title = displayTitle(recall);
   return (
     <article className="recall-card">
-      <button className="product-frame" onClick={onShow} aria-label={`View recall details for ${recall.title}`}>
+      <a className="product-frame" href={href} tabIndex={-1} aria-hidden="true">
         {recall.imageUrl ? (
           <>
-            <img src={recall.imageUrl} alt={recall.imageCaption ?? "Recalled product"} width={500} height={360} decoding="async" loading="lazy" />
+            <img src={recall.imageUrl} alt="" width={500} height={360} decoding="async" loading="lazy" referrerPolicy="no-referrer" />
             <span className="photo-label">OFFICIAL {SOURCE_LABEL[recall.source]} PHOTO</span>
           </>
         ) : (
           <span className="product-frame--empty">No photo in notice</span>
         )}
-      </button>
+      </a>
       <p className="product-meta">
         {SOURCE_LABEL[recall.source]} · <time dateTime={new Date(recall.publishedAt).toISOString()}>{fmtDate(recall.publishedAt)}</time>
         {recall.status === "expanded" && <span className="flag-expanded"> · EXPANDED</span>}
         {recall.status === "closed" && <span className="flag-closed"> · CLOSED</span>}
       </p>
-      <h3 className="product-title"><button onClick={onShow}>{recall.title}</button></h3>
+      <h3 className="product-title"><a href={href}>{title}</a></h3>
       <p className="product-hazard">{hazardShort(recall.hazard)}</p>
-      <button className="product-bottom" onClick={onShow} aria-label={`${remedyLabel(recall)}: view ${recall.title} recall`}>
+      <a className="product-bottom" href={href} aria-label={`${remedyLabel(recall)}: what to do about ${title}`}>
         <span>{remedyLabel(recall)}</span>
         <svg className="icon" aria-hidden="true"><use href="#i-right" /></svg>
-      </button>
+      </a>
     </article>
   );
 }
 
-function RecallDetail({ recall, onWelcome }: { recall: Recall; onWelcome: () => void }) {
-  const units = recall.unitsText ? unitsLabel(recall.unitsText) : "";
-  const closed = recall.status === "closed";
-  return (
-    <>
-      <h2 id="dialog-title">{closed ? "This recall is closed." : "Know what to do next."}</h2>
-      {closed && (
-        <p className="dialog-muted">
-          Listed for historical reference — the remedy below may no longer be
-          available. Check the official source for current status.
-        </p>
-      )}
-      <div className="dialog-product">
-        {recall.imageUrl && <img src={recall.imageUrl} alt={recall.imageCaption ?? "Recalled product"} />}
-        <div>
-          <p className="product-meta">{remedyLabel(recall)}</p>
-          <h3>{recall.title}</h3>
-          <p className="product-hazard">{hazardShort(recall.hazard)}</p>
-        </div>
-      </div>
-      {recall.productDesc && (
-        <div className="detail-block">
-          <span className="detail-label">The affected product</span>
-          <p>{recall.productDesc}{units ? ` · ${units}` : ""}</p>
-        </div>
-      )}
-      <div className="detail-block">
-        <span className="detail-label">What happened</span>
-        <p>{recall.description || recall.hazard}</p>
-      </div>
-      {recall.remedySummary && (
-        <div className="detail-block">
-          <span className="detail-label">{closed ? "What the notice said to do" : "What to do"}</span>
-          <p>{recall.remedySummary}</p>
-        </div>
-      )}
-      {recall.source === "fda" && (
-        <div className="detail-block">
-          <span className="detail-label">Look it up</span>
-          <p>FDA recall number {recall.sourceId} — search it in FDA's enforcement database for the full record.</p>
-        </div>
-      )}
-      <div className="dialog-actions">
-        {recall.remedyUrl ? (
-          <>
-            <a className="button button--orange" href={recall.remedyUrl} target="_blank" rel="noopener noreferrer">
-              Go to the remedy page <Arrow /><span className="sr-only"> (opens in a new tab)</span>
-            </a>
-            <a className="button button--outline" href={recall.url} target="_blank" rel="noopener noreferrer">Official notice</a>
-          </>
-        ) : (
-          <a className="button button--orange" href={recall.url} target="_blank" rel="noopener noreferrer">
-            {recall.source === "fda" ? "FDA recalls & safety alerts" : "Read official notice"} <Arrow /><span className="sr-only"> (opens in a new tab)</span>
-          </a>
-        )}
-        <button className="button button--outline" onClick={onWelcome}>Watch my purchases</button>
-      </div>
-      <p className="dialog-muted">
-        Check the official notice for complete affected-model and remedy details.
-        {recall.remedyUrl ? " The remedy link was extracted automatically from the official notice." : ""}
-      </p>
-    </>
-  );
-}
-
-function SiteFooter({ open }: { open: (kind: "about" | "privacy" | "sources") => () => void }) {
+function SiteFooter() {
   return (
     <footer className="site-footer">
       <Brand />
       <div className="footer-links">
-        <button onClick={open("about")}>About</button>
-        <button onClick={open("privacy")}>Privacy</button>
-        <button onClick={open("sources")}>Official sources</button>
+        <a href="/about">How it works</a>
+        <a href="/pricing">Pricing</a>
+        <a href="/guides">Recall guides</a>
+        <a href="/developers">API</a>
+        <a href="/privacy">Privacy</a>
+        <a href="/terms">Terms</a>
+        <a href="/contact">Contact</a>
         <a href={REPO} target="_blank" rel="noopener noreferrer">GitHub</a>
       </div>
     </footer>
@@ -1245,18 +1527,18 @@ export default function App() {
   const [query, setQuery] = useState("");
   const activeSearch = query.trim().length >= 2;
   const searchResults = useQuery(
-    api.recalls.searchRecalls,
+    api.board.search,
     activeSearch ? { query: query.trim() } : "skip",
   );
   const { results, status, loadMore } = usePaginatedQuery(
-    api.recalls.recentRecalls,
+    api.board.recent,
     {},
     { initialNumItems: 12 },
   );
 
   const searching = activeSearch && searchResults === undefined;
-  const shown: Recall[] = activeSearch ? (searchResults ?? []) : results;
-  const active = results.filter((r) => r.status === "active");
+  const shown: Listed[] = activeSearch ? (searchResults ?? []) : results;
+  const active = results.map((r) => r.recall).filter((r) => r.status === "active");
   const sample = active.find((r) => r.imageUrl) ?? active[0];
 
   const [screen, setScreen] = useState<Screen | null>(null);
@@ -1340,26 +1622,15 @@ export default function App() {
   const signedIn = desk !== undefined && desk !== null;
   const email = desk?.email ?? "your account";
 
-  const noticeKind = (r: Recall) =>
-    r.source === "fsis" && /^Public health alert/i.test(r.hazard)
-      ? "public health alert"
-      : "recall";
   const dialogLabel =
-    screen?.kind === "recall"
-      ? `Official ${SOURCE_LABEL[screen.recall.source]} ${noticeKind(screen.recall)} · ${fmtDate(screen.recall.publishedAt)}${screen.recall.status === "closed" ? " · CLOSED" : screen.recall.status === "expanded" ? " · EXPANDED" : ""}`
-      : screen?.kind === "remedy" ? "Remedy checklist"
-      : screen?.kind === "claimReal" ? "Your claim · approval required"
-      : screen?.kind === "welcome" ? "The personal desk"
-      : screen?.kind === "claim" ? "Your approval comes first · Sample preview"
-      : screen?.kind === "approve" ? "Sample workflow"
-      : screen?.kind === "about" ? "About Recall Desk"
-      : screen?.kind === "privacy" ? "Privacy"
-      : "Official sources";
+    screen?.kind === "remedy" ? "Remedy checklist"
+    : screen?.kind === "claimReal" ? "Your claim · you review and send"
+    : screen?.kind === "welcome" ? "The personal desk"
+    : screen?.kind === "claim" ? "Your approval comes first · Sample preview"
+    : "Sample workflow";
 
   let dialogBody: ReactNode = null;
-  if (screen?.kind === "recall") {
-    dialogBody = <RecallDetail recall={screen.recall} onWelcome={open("welcome")} />;
-  } else if (screen?.kind === "remedy") {
+  if (screen?.kind === "remedy") {
     dialogBody = <RemedyScreen matchId={screen.matchId} userEmail={desk?.email ?? null} />;
   } else if (screen?.kind === "claimReal") {
     dialogBody = <ClaimScreen matchId={screen.matchId} />;
@@ -1377,7 +1648,7 @@ export default function App() {
           <button className="button button--orange" onClick={openDesk()}>{signedIn ? "Open my desk" : "Create my desk"} <Arrow /></button>
           <button className="button button--outline" onClick={open("claim")}>Explore a sample claim</button>
         </div>
-        <p className="dialog-muted">Desks are open — email sign-in, no password. Add what you own by photo, pasted text, or by forwarding receipts.</p>
+        <p className="dialog-muted">Free for up to {FREE_ITEM_LIMIT} items — email sign-in, no password, no card. Add what you own by photo, pasted text, or by forwarding receipts.</p>
       </>
     );
   } else if (screen?.kind === "claim") {
@@ -1422,36 +1693,6 @@ export default function App() {
         </div>
       </div>
     );
-  } else if (screen?.kind === "about") {
-    dialogBody = (
-      <>
-        <h2 id="dialog-title">You bought it.<br />We watch it.</h2>
-        <p>Recall Desk watches the U.S. federal recall feeds around the clock and matches them against what you own — receipts by photo, pasted text or forwarded email — then prepares the claim for your approval.</p>
-        <p>Built solo for the Convex All Gas Hackathon on Convex and Firecrawl, with AgentMail and OpenAI powering the receipt lane: photo, paste or email in; recall matches, remedy checklists and claims out. Every recall shown is a real official notice; nothing is invented.</p>
-        <div className="dialog-actions">
-          <a className="button button--outline" href={REPO} target="_blank" rel="noopener noreferrer">Source on GitHub <Arrow /></a>
-          <a className="button button--outline" href={`${REPO}/blob/main/hackathon.md`} target="_blank" rel="noopener noreferrer">Build log</a>
-        </div>
-      </>
-    );
-  } else if (screen?.kind === "privacy") {
-    dialogBody = (
-      <>
-        <h2 id="dialog-title">Your receipts<br />stay yours.</h2>
-        <p>The public board requires no account and collects nothing. Receipts you upload, paste or forward are used only to match your purchases against official recalls and to prepare claims you explicitly approve. Photos are deleted as soon as they're read. Medication receipts keep only the drug, strength, manufacturer and NDC — never patient or prescriber details. No data is sold, ever.</p>
-        <div className="dialog-actions"><button className="button button--outline" onClick={close}>Close</button></div>
-      </>
-    );
-  } else if (screen?.kind === "sources") {
-    dialogBody = (
-      <>
-        <h2 id="dialog-title">Straight from<br />the source.</h2>
-        <p>Recalls come directly from the U.S. CPSC (SaferProducts.gov), the FDA (openFDA enforcement reports), and USDA-FSIS, refreshed automatically on crons, with each card linking to official information. NHTSA vehicle recalls are next.</p>
-        <div className="dialog-actions">
-          <a className="button button--outline" href="https://www.cpsc.gov/Recalls" target="_blank" rel="noopener noreferrer">CPSC.gov <Arrow /></a>
-        </div>
-      </>
-    );
   }
 
   const heroArt = (slip: ReactNode) => (
@@ -1491,6 +1732,7 @@ export default function App() {
           <nav className={`main-nav${navOpen ? " is-open" : ""}`} id="main-nav" aria-label="Main navigation">
             <a className="nav-link" href="#recalls" onClick={(e) => { e.preventDefault(); goHome("#recalls"); }}>Latest recalls</a>
             <a className="nav-link" href="#how-it-works" onClick={(e) => { e.preventDefault(); goHome("#how-it-works"); }}>How it works</a>
+            <a className="nav-link" href="/pricing">Pricing</a>
             <button
               className={`nav-link${route === "desk" ? " nav-link--current" : ""}`}
               aria-current={route === "desk" ? "page" : undefined}
@@ -1633,8 +1875,8 @@ export default function App() {
                 {activeSearch && !searching ? `${shown.length} ${shown.length === 1 ? "recall" : "recalls"} match your search.` : ""}
               </p>
               <div className="recall-grid" id="recall-grid">
-                {shown.map((recall) => (
-                  <RecallCard key={recall._id} recall={recall} onShow={() => setScreen({ kind: "recall", recall })} />
+                {shown.map((item) => (
+                  <RecallCard key={item.recall._id} slug={item.slug} recall={item.recall} />
                 ))}
               </div>
               {shown.length === 0 && (
@@ -1647,6 +1889,7 @@ export default function App() {
               {!activeSearch && status === "CanLoadMore" && (
                 <div className="load-more-row">
                   <button className="button button--outline" onClick={() => loadMore(12)}>Load more recalls</button>
+                  <a className="text-link" href="/recalls">Browse every recall</a>
                 </div>
               )}
               <p className="board-note board-live-note">
@@ -1661,7 +1904,7 @@ export default function App() {
       {route === "desk" ? (
         <section className="how-section how-section--slim" aria-label="Site footer">
           <div className="wrap" style={{ position: "relative" }}>
-            <SiteFooter open={open} />
+            <SiteFooter />
           </div>
         </section>
       ) : (
@@ -1672,7 +1915,7 @@ export default function App() {
             <ol className="steps">
               <li className="step"><span className="step-number">01</span><svg className="step-icon" aria-hidden="true"><use href="#i-receipt" /></svg><div><h3 className="step-title">Add a receipt</h3><p className="step-description">Photo, pasted text or a forwarded email — the purchases you want us to watch.</p></div></li>
               <li className="step"><span className="step-number">02</span><svg className="step-icon" aria-hidden="true"><use href="#i-bell" /></svg><div><h3 className="step-title">We watch for recalls</h3><p className="step-description">Get alerted when a recall matches.</p></div></li>
-              <li className="step"><span className="step-number">03</span><svg className="step-icon" aria-hidden="true"><use href="#i-send" /></svg><div><h3 className="step-title">Approve your claim</h3><p className="step-description">We prepare it. You review. We send.</p></div></li>
+              <li className="step"><span className="step-number">03</span><svg className="step-icon" aria-hidden="true"><use href="#i-send" /></svg><div><h3 className="step-title">Claim your remedy</h3><p className="step-description">We lay out the steps and draft the claim. You review and send.</p></div></li>
             </ol>
             <div className="how-cta">
               {signedIn ? (
@@ -1680,8 +1923,12 @@ export default function App() {
               ) : (
                 <button className="button button--orange" onClick={open("welcome")}>Get started <Arrow /></button>
               )}
+              <p className="how-pricing">
+                Free for up to {FREE_ITEM_LIMIT} items. Plus is ${PLUS_PRICE_USD.monthly} a month and watches up to {PLUS_ITEM_LIMIT.toLocaleString("en-US")}.{" "}
+                <a href="/pricing">See pricing</a>
+              </p>
             </div>
-            <SiteFooter open={open} />
+            <SiteFooter />
           </div>
         </section>
       )}
