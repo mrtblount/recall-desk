@@ -8,6 +8,7 @@ import {
   action,
   env,
   internalAction,
+  internalMutation,
   internalQuery,
   query,
   type MutationCtx,
@@ -294,6 +295,26 @@ export const openBillingPortal = action({
   },
 });
 
+/**
+ * Owner tool: grant or remove complimentary Plus on an account, by email.
+ *   npx convex run billing:setComplimentary '{"email":"x@example.com","on":true}' --prod
+ * Internal, so no client can call it.
+ */
+export const setComplimentary = internalMutation({
+  args: { email: v.string(), on: v.boolean() },
+  returns: v.union(v.literal("updated"), v.literal("no such account")),
+  handler: async (ctx, args) => {
+    const email = args.email.trim().toLowerCase();
+    const user = await ctx.db
+      .query("users")
+      .withIndex("email", (q) => q.eq("email", email))
+      .unique();
+    if (user === null) return "no such account";
+    await ctx.db.patch("users", user._id, { plusComp: args.on ? true : undefined });
+    return "updated";
+  },
+});
+
 // ---- one-time Stripe setup (run by the owner's agent, never by a client) ----
 
 /** Every event the component's webhook route knows how to apply. */
@@ -323,6 +344,82 @@ const PRODUCT_MARK = "plus";
 function webhookUrl(): string {
   return `${env.CONVEX_SITE_URL.replace(/\/+$/, "")}/stripe/webhook`;
 }
+
+/**
+ * Does the configured key have every permission this app uses? Stripe keys
+ * can be limited per resource, and a missing permission otherwise shows up
+ * one failure at a time. Each probe is either a read of one row, or a write
+ * sent WITHOUT its required parameters: Stripe checks the key's permission
+ * before it validates the request, so a 400 means "allowed" and a 403 means
+ * "this permission is missing" — and nothing is ever created (each write
+ * also carries a parameter Stripe does not know, so it cannot succeed). Returns
+ * Stripe's own message for each gap (it names the permission to add).
+ */
+export const checkStripeAccess = internalAction({
+  args: {},
+  returns: v.object({
+    keyKind: v.string(),
+    livemode: v.union(v.boolean(), v.null()),
+    ready: v.boolean(),
+    missing: v.array(v.object({ permission: v.string(), detail: v.string() })),
+    allowed: v.array(v.string()),
+  }),
+  handler: async () => {
+    const key = env.STRIPE_SECRET_KEY;
+    if (!key) throw new Error("STRIPE_SECRET_KEY is not set on this deployment");
+    const keyKind = key.startsWith("sk_") ? "secret (unrestricted)" : key.startsWith("rk_") ? "secret (limited)" : key.startsWith("pk_") ? "PUBLISHABLE — wrong key" : "unknown";
+    const probes: Array<{ permission: string; method: "GET" | "POST"; path: string }> = [
+      { permission: "Products: read", method: "GET", path: "products?limit=1" },
+      { permission: "Products: write", method: "POST", path: "products" },
+      { permission: "Prices: read", method: "GET", path: "prices?limit=1" },
+      { permission: "Prices: write", method: "POST", path: "prices" },
+      { permission: "Customers: read", method: "GET", path: "customers?limit=1" },
+      { permission: "Customers: write", method: "POST", path: "customers" },
+      { permission: "Checkout Sessions: read", method: "GET", path: "checkout/sessions?limit=1" },
+      { permission: "Checkout Sessions: write", method: "POST", path: "checkout/sessions" },
+      { permission: "Customer portal: read", method: "GET", path: "billing_portal/configurations?limit=1" },
+      { permission: "Customer portal: write (configurations)", method: "POST", path: "billing_portal/configurations" },
+      { permission: "Customer portal: write (sessions)", method: "POST", path: "billing_portal/sessions" },
+      { permission: "Webhook Endpoints: read", method: "GET", path: "webhook_endpoints?limit=1" },
+      { permission: "Webhook Endpoints: write", method: "POST", path: "webhook_endpoints" },
+      { permission: "Subscriptions: read", method: "GET", path: "subscriptions?limit=1" },
+      { permission: "Invoices: read", method: "GET", path: "invoices?limit=1" },
+      { permission: "Charges: read", method: "GET", path: "charges?limit=1" },
+      { permission: "PaymentIntents: read", method: "GET", path: "payment_intents?limit=1" },
+    ];
+    const missing: Array<{ permission: string; detail: string }> = [];
+    const allowed: string[] = [];
+    let livemode: boolean | null = null;
+    for (const probe of probes) {
+      const res = await fetch(`https://api.stripe.com/v1/${probe.path}`, {
+        method: probe.method,
+        headers: {
+          Authorization: `Bearer ${key}`,
+          ...(probe.method === "POST" ? { "Content-Type": "application/x-www-form-urlencoded" } : {}),
+        },
+        // An unknown parameter makes every write probe a guaranteed 400:
+        // a bare POST to /customers, for one, would otherwise create a row.
+        body: probe.method === "POST" ? "recalldesk_permission_probe=1" : undefined,
+      });
+      const live = res.headers.get("stripe-livemode");
+      if (live !== null) livemode = live === "true";
+      if (res.status === 401 || res.status === 403) {
+        let detail = `HTTP ${res.status}`;
+        try {
+          const json = (await res.json()) as { error?: { message?: string } };
+          if (json.error?.message) detail = json.error.message.slice(0, 400);
+        } catch {
+          // keep the status
+        }
+        missing.push({ permission: probe.permission, detail });
+      } else {
+        // 200 for reads; 400 for the deliberately incomplete writes.
+        allowed.push(`${probe.permission} (${res.status})`);
+      }
+    }
+    return { keyKind, livemode, ready: missing.length === 0 && !key.startsWith("pk_"), missing, allowed };
+  },
+});
 
 /**
  * Idempotent: make sure the Plus product, its two prices (found by lookup

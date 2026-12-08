@@ -8,6 +8,7 @@ import { FREE_ITEM_LIMIT, PLUS_ITEM_LIMIT, PLUS_PRICE_USD, type BillingInterval 
 import { displayTitle } from "../convex/site/text";
 import heroCollage from "./assets/hero-collage.webp";
 import { ImagePrepError, prepareReceiptImage } from "./lib/imagePrep";
+import { mailtoHref } from "./lib/mailto";
 import { prefillFor } from "./lib/prefill";
 
 const REPO = "https://github.com/mrtblount/recall-desk";
@@ -1134,13 +1135,6 @@ const EVENT_LABEL: Record<string, string> = {
   completed: "Marked resolved by you",
   note: "Note",
 };
-
-/** A mailto: link that opens the reviewed claim in the user's own mail app. */
-function mailtoHref(to: string, subject: string, body: string): string {
-  const enc = (text: string) => encodeURIComponent(text.replace(/\r?\n/g, "\r\n"));
-  const address = encodeURIComponent(to.trim()).replace(/%40/g, "@");
-  return `mailto:${address}?subject=${enc(subject)}&body=${enc(body)}`;
-}
 
 function ClaimScreen({ matchId }: { matchId: Id<"matches"> }) {
   const data = useQuery(api.claims.claimForMatch, { matchId });
