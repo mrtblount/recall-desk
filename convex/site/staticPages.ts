@@ -235,8 +235,51 @@ export function developersPage(site: SiteCtx): string {
 <pre class="code">GET ${o}/api/v1/recalls/{id}</pre>
 <p>The <code>id</code> is the last part of the recall's page address. The full schema is in the <a href="/openapi.json">OpenAPI description</a>.</p>
 
+<h3>Example response</h3>
+<pre class="code">{
+  "data": [
+    {
+      "id": "acme-recalls-example-strollers-due-to-fall-hazard-cpsc-10949",
+      "url": "${o}/recalls/acme-recalls-example-strollers-due-to-fall-hazard-cpsc-10949",
+      "title": "Acme Recalls Example Strollers Due to Fall Hazard",
+      "agency": "CPSC",
+      "recall_number": "10949",
+      "status": "active",
+      "published_at": "2026-11-03",
+      "hazard": "The stroller can collapse, posing a fall hazard.",
+      "remedy_options": ["Refund"],
+      "remedy_url": "https://example.com/recall",
+      "official_url": "https://www.cpsc.gov/Recalls/..."
+    }
+  ],
+  "next_cursor": null
+}</pre>
+<p>The example is illustrative; real records carry more fields, listed in the OpenAPI description.</p>
+
+<h2 id="authentication">Authentication</h2>
+<p>None. Every endpoint is public and read-only, so there is no key to create, no token to refresh and nothing to scope. Requests from browsers are allowed from any origin.</p>
+
+<h2 id="errors">Errors</h2>
+<p>Errors are JSON in the <a href="https://www.rfc-editor.org/rfc/rfc9457" rel="noopener">RFC 9457</a> problem format, with a stable <code>code</code> to branch on and a <code>resolution</code> that says what to change:</p>
+<pre class="code">HTTP/1.1 404 Not Found
+Content-Type: application/problem+json
+
+{
+  "type": "${o}/developers#errors",
+  "title": "Recall not found",
+  "status": 404,
+  "detail": "No recall has that id.",
+  "code": "recall_not_found",
+  "resolution": "Find the id with ${o}/api/v1/recalls?q=&lt;product&gt;: it is the \"id\" field of each result.",
+  "documentation_url": "${o}/developers"
+}</pre>
+<p>Codes: <code>invalid_source</code>, <code>query_too_short</code> and <code>invalid_cursor</code> (400); <code>recall_not_found</code> and <code>not_found</code> (404).</p>
+
+<h2 id="versioning">Versioning and deprecation</h2>
+<p>The version is in the path: <code>/api/v1</code>. Fields may be added to version 1; none will be removed or change meaning. If version 1 is ever retired, its responses will carry <code>Deprecation</code> and <code>Sunset</code> headers for at least 90 days first, and the date will be posted on this page. The MCP tools follow the same rule.</p>
+
 <h2>Markdown</h2>
-<p>Add <code>.md</code> to any recall page address, or send <code>Accept: text/markdown</code>, to get the same recall as markdown.</p>
+<p>Add <code>.md</code> to any recall page address, or send <code>Accept: text/markdown</code>, to get the same recall as markdown. The home page answers <code>Accept: text/markdown</code> too, and so does a 404.</p>
 
 <h2>Feeds and discovery</h2>
 <ul>
@@ -258,6 +301,42 @@ export function developersPage(site: SiteCtx): string {
       indexable: site.indexable,
       nav: "developers",
       alternates: [{ type: "application/json", href: `${site.origin}/openapi.json`, title: "OpenAPI" }],
+    },
+    body,
+  );
+}
+
+/** What a person (or a crawler) sees at the MCP address in a browser. */
+export function mcpPage(site: SiteCtx): string {
+  const o = esc(site.origin);
+  const body = `<p class="eyebrow"><a href="/developers">For developers and agents</a> / MCP</p>
+<h1 class="page-title">Recall Desk MCP server</h1>
+<p class="lede">This address is a Model Context Protocol server. Connect an AI assistant to it and it can look up official U.S. recalls from the CPSC, FDA and USDA-FSIS. It is free and needs no key.</p>
+<div class="prose">
+<h2>Connect</h2>
+<pre class="code">${o}/mcp</pre>
+<p>Transport: streamable HTTP. Authentication: none. In Claude Code:</p>
+<pre class="code">claude mcp add --transport http recall-desk ${o}/mcp</pre>
+<p>In Claude, ChatGPT or any client that accepts a remote MCP server, add a custom connector with the address above.</p>
+<h2>Tools</h2>
+<ul>
+<li><code>search_recalls</code>: search by product, brand or model. Optional <code>agency</code> (<code>cpsc</code>, <code>fda</code>, <code>fsis</code>), <code>status</code> and <code>limit</code>.</li>
+<li><code>get_recall</code>: the full record for one recall, by its id or its Recall Desk page address: hazard, affected product, remedy steps, who to contact, official notice.</li>
+<li><code>latest_recalls</code>: the newest notices, optionally for one agency.</li>
+</ul>
+<h2>When to use it</h2>
+<p>When someone asks whether something they own has been recalled, what to do about a recall, or what was recalled recently in the United States. It does not cover vehicle recalls, and no result is not proof that a product is safe.</p>
+<p>The same data is available as a <a href="/developers">JSON API</a> and as markdown. See <a href="/llms.txt">llms.txt</a>.</p>
+</div>`;
+  return renderPage(
+    {
+      origin: site.origin,
+      path: "/mcp",
+      title: `Recall Desk MCP server: U.S. recalls for AI assistants | ${SITE_NAME}`,
+      description:
+        "A free remote MCP server for official U.S. product, food and drug recalls. Tools: search_recalls, get_recall, latest_recalls. Streamable HTTP, no key.",
+      indexable: site.indexable,
+      nav: "developers",
     },
     body,
   );

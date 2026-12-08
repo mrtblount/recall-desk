@@ -64,7 +64,7 @@ export const submitAll = internalAction({
   handler: async (ctx) => {
     const fixed = [
       "/", "/recalls", "/recalls/cpsc", "/recalls/fda", "/recalls/fsis", "/recalls/archive",
-      "/pricing", "/about", "/developers", "/guides",
+      "/pricing", "/about", "/developers", "/mcp", "/guides",
     ];
     let lastStatus = await post(fixed);
     let submitted = fixed.length;

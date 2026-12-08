@@ -1,7 +1,8 @@
-import type { HttpRouter } from "convex/server";
-import { internal } from "../_generated/api";
+import { registerStaticRoutes } from "@convex-dev/static-hosting";
+import { httpRouter, type HttpRouter } from "convex/server";
+import { components, internal } from "../_generated/api";
 import { env, httpAction, type ActionCtx } from "../_generated/server";
-import { atomFeed, llmsTxt, openApi, recallJson } from "./api";
+import { atomFeed, homeMarkdown, llmsTxt, openApi, recallJson } from "./api";
 import { guidePage, GUIDES, guidesIndexPage } from "./guides";
 import { esc } from "./html";
 import { handleMcpPost, MCP_CORS } from "./mcp";
@@ -20,6 +21,7 @@ import {
   aboutPage,
   contactPage,
   developersPage,
+  mcpPage,
   pricingPage,
   privacyPage,
   refundsPage,
@@ -94,6 +96,87 @@ function json(body: unknown, status = 200, cache = "public, max-age=120"): Respo
       ...SECURITY_HEADERS,
     },
   });
+}
+
+/** Every API error is RFC 9457 problem+json with a stable `code`, so an
+ * agent can branch on it instead of parsing prose. */
+function problem(
+  site: SiteCtx,
+  status: number,
+  code: string,
+  title: string,
+  detail: string,
+  resolution: string,
+): Response {
+  return new Response(
+    JSON.stringify({
+      type: `${site.origin}/developers#errors`,
+      title,
+      status,
+      detail,
+      code,
+      resolution,
+      documentation_url: `${site.origin}/developers`,
+    }),
+    {
+      status,
+      headers: {
+        "Content-Type": "application/problem+json; charset=utf-8",
+        "Cache-Control": "no-store",
+        ...API_CORS,
+        ...SECURITY_HEADERS,
+      },
+    },
+  );
+}
+
+function wantsJson(req: Request): boolean {
+  const accept = (req.headers.get("accept") ?? "").toLowerCase();
+  return accept.includes("json") && !accept.includes("text/html");
+}
+
+/** One 404 for the whole site, in the form the caller asked for. */
+function notFound(site: SiteCtx, req: Request, path: string): Response {
+  if (path.startsWith("/api/") || wantsJson(req)) {
+    const response = problem(
+      site,
+      404,
+      "not_found",
+      "Not found",
+      `Nothing is served at ${path.slice(0, 200)}.`,
+      `Recalls are at ${site.origin}/api/v1/recalls and ${site.origin}/api/v1/recalls/{id}. The OpenAPI description is at ${site.origin}/openapi.json.`,
+    );
+    response.headers.set("Vary", "Accept");
+    return response;
+  }
+  if (wantsMarkdown(req)) {
+    return new Response(
+      [
+        "# Page not found",
+        "",
+        `Nothing is served at \`${path.slice(0, 200).replace(/`/g, "")}\` on Recall Desk. The recall may have been renamed, or the link may be wrong.`,
+        "",
+        `- [Search recalls](${site.origin}/recalls?q=): add a product, brand or model after \`q=\``,
+        `- [Latest recalls](${site.origin}/recalls)`,
+        `- [Guide for agents (llms.txt)](${site.origin}/llms.txt)`,
+        `- [API and MCP server](${site.origin}/developers)`,
+        `- [Sitemap](${site.origin}/sitemap.xml)`,
+        "",
+      ].join("\n"),
+      {
+        status: 404,
+        headers: {
+          "Content-Type": "text/markdown; charset=utf-8",
+          "Cache-Control": "no-store",
+          Vary: "Accept",
+          ...SECURITY_HEADERS,
+        },
+      },
+    );
+  }
+  const response = html(notFoundPage(site, path), 404);
+  response.headers.set("Vary", "Accept");
+  return response;
 }
 
 function decode(segment: string): string | null {
@@ -203,7 +286,7 @@ export function registerSiteRoutes(http: HttpRouter): void {
         const months = await archiveMonths(ctx);
         const fixed = [
           "/", "/recalls", ...LIVE_SOURCES.map((s) => `/recalls/${s}`), "/recalls/archive",
-          "/pricing", "/about", "/developers", "/guides",
+          "/pricing", "/about", "/developers", "/mcp", "/guides",
           ...GUIDES.map((g) => `/guides/${g.slug}`),
           "/contact", "/terms", "/privacy", "/refunds",
         ];
@@ -436,13 +519,23 @@ export function registerSiteRoutes(http: HttpRouter): void {
       const params = new URL(req.url).searchParams;
       const rawSource = params.get("source") ?? "";
       if (rawSource !== "" && !isLiveSource(rawSource)) {
-        return json({ error: `source must be one of ${LIVE_SOURCES.join(", ")}` }, 400);
+        return problem(
+          site, 400, "invalid_source", "Unknown source",
+          `source was "${rawSource.slice(0, 40)}".`,
+          `Use one of: ${LIVE_SOURCES.join(", ")}. Leave it out for all agencies.`,
+        );
       }
       const source = isLiveSource(rawSource) ? rawSource : undefined;
       const limit = clampInt(params.get("limit"), 20, 1, 50);
       const query = (params.get("q") ?? "").trim();
       if (query !== "") {
-        if (query.length < 2) return json({ error: "q must be at least 2 characters" }, 400);
+        if (query.length < 2) {
+          return problem(
+            site, 400, "query_too_short", "Search text too short",
+            "q must be at least 2 characters.",
+            "Send a product, brand or model, for example q=stroller.",
+          );
+        }
         const rawStatus = params.get("status");
         const status =
           rawStatus === "active" || rawStatus === "expanded" || rawStatus === "closed" ? rawStatus : undefined;
@@ -461,7 +554,11 @@ export function registerSiteRoutes(http: HttpRouter): void {
         );
         return json({ data: page.items.map((item) => recallJson(site, item)), next_cursor: page.nextCursor });
       } catch {
-        return json({ error: "cursor is not valid; start again without it" }, 400);
+        return problem(
+          site, 400, "invalid_cursor", "Cursor not valid",
+          "The cursor was not issued by this API, or it has expired.",
+          "Start again without a cursor and use next_cursor from each response.",
+        );
       }
     }),
   });
@@ -472,9 +569,15 @@ export function registerSiteRoutes(http: HttpRouter): void {
     handler: httpAction(async (ctx, req) => {
       const site = siteCtx(req);
       const slug = decode(new URL(req.url).pathname.slice("/api/v1/recalls/".length).replace(/\/+$/, ""));
-      if (slug === null || !SLUG_RE.test(slug)) return json({ error: "no recall has that id" }, 404);
+      const missing = () =>
+        problem(
+          site, 404, "recall_not_found", "Recall not found",
+          "No recall has that id.",
+          `Find the id with ${site.origin}/api/v1/recalls?q=<product>: it is the "id" field of each result.`,
+        );
+      if (slug === null || !SLUG_RE.test(slug)) return missing();
       const page = await ctx.runQuery(internal.site.data.pageBySlug, { slug });
-      if (page === null) return json({ error: "no recall has that id" }, 404);
+      if (page === null) return missing();
       return json(recallJson(site, { slug: page.slug, recall: page.recall }));
     }),
   });
@@ -488,13 +591,79 @@ export function registerSiteRoutes(http: HttpRouter): void {
   });
   http.route({ path: "/mcp", method: "OPTIONS", handler: preflight(MCP_CORS) });
   // No server-initiated stream and no sessions: the spec's answer is 405.
-  const methodNotAllowed = httpAction(
-    async () =>
-      new Response(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32000, message: "Use POST." } }), {
-        status: 405,
-        headers: { Allow: "POST, OPTIONS", "Content-Type": "application/json", ...MCP_CORS },
-      }),
-  );
-  http.route({ path: "/mcp", method: "GET", handler: methodNotAllowed });
-  http.route({ path: "/mcp", method: "DELETE", handler: methodNotAllowed });
+  const methodNotAllowed = () =>
+    new Response(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32000, message: "Use POST." } }), {
+      status: 405,
+      headers: { Allow: "POST, OPTIONS", "Content-Type": "application/json", Vary: "Accept", ...MCP_CORS },
+    });
+  http.route({
+    path: "/mcp",
+    method: "GET",
+    handler: httpAction(async (_ctx, req) => {
+      // An MCP client opening a stream gets the 405 the spec asks for; a
+      // person (or a crawler) who opens the address gets a page about it.
+      const accept = (req.headers.get("accept") ?? "").toLowerCase();
+      if (accept.includes("text/event-stream") || !accept.includes("text/html")) return methodNotAllowed();
+      const response = html(mcpPage(siteCtx(req)), 200, "public, max-age=900");
+      response.headers.set("Vary", "Accept");
+      return response;
+    }),
+  });
+  http.route({ path: "/mcp", method: "DELETE", handler: httpAction(async () => methodNotAllowed()) });
+}
+
+type RawHttpHandler = (ctx: ActionCtx, request: Request) => Promise<Response>;
+
+/** The static-hosting component's own GET handler. It is registered on a
+ * private router and looked up again, so it can be wrapped below. `_handler`
+ * is how Convex exposes the function inside an httpAction; if a future
+ * version drops it, this returns null and the site is served unwrapped. */
+function componentStaticHandler(): RawHttpHandler | null {
+  const inner = httpRouter();
+  registerStaticRoutes(inner, components.staticHosting, { spaFallback: false });
+  const found = inner.lookup("/", "GET");
+  if (found === null) return null;
+  const handler = (found[0] as unknown as { _handler?: unknown })._handler;
+  return typeof handler === "function" ? (handler as RawHttpHandler) : null;
+}
+
+/**
+ * The React app and its assets, from the deployment root. Registered LAST in
+ * convex/http.ts. It is the component's handler with two additions for
+ * agents: the home page answers `Accept: text/markdown` with markdown, and
+ * a path nothing serves gets a 404 in the form the caller asked for (HTML,
+ * markdown, or problem+json) instead of a bare "Not Found".
+ */
+export function registerStaticSite(http: HttpRouter): void {
+  const serveStatic = componentStaticHandler();
+  if (serveStatic === null) {
+    registerStaticRoutes(http, components.staticHosting, { spaFallback: false });
+    return;
+  }
+  http.route({
+    pathPrefix: "/",
+    method: "GET",
+    handler: httpAction(async (ctx, req) => {
+      const path = new URL(req.url).pathname;
+      const isHome = path === "/" || path === "/index.html";
+      if (isHome && wantsMarkdown(req)) {
+        const site = siteCtx(req);
+        const [latest, stats] = await Promise.all([
+          ctx.runQuery(internal.site.data.latest, { limit: 12 }),
+          ctx.runQuery(internal.site.data.corpusStats, {}),
+        ]);
+        return text(homeMarkdown(site, { latest, recallsTracked: stats.recallsTracked }), "text/markdown; charset=utf-8", PAGE_CACHE, {
+          Vary: "Accept",
+          Link: `<${site.origin}/>; rel="canonical"`,
+        });
+      }
+      const response = await serveStatic(ctx, req);
+      if (response.status === 404) return notFound(siteCtx(req), req, path);
+      if (!isHome) return response;
+      // Same bytes, plus the header that tells caches the home page varies.
+      const headers = new Headers(response.headers);
+      headers.append("Vary", "Accept");
+      return new Response(response.body, { status: response.status, headers });
+    }),
+  });
 }

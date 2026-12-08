@@ -1,11 +1,10 @@
 import { httpRouter } from "convex/server";
-import { registerStaticRoutes } from "@convex-dev/static-hosting";
 import { registerRoutes as registerStripeRoutes } from "@convex-dev/stripe";
 import { components } from "./_generated/api";
 import { httpAction } from "./_generated/server";
 import { auth } from "./auth";
 import { agentmail } from "./email";
-import { registerSiteRoutes } from "./site/routes";
+import { registerSiteRoutes, registerStaticSite } from "./site/routes";
 
 const http = httpRouter();
 
@@ -41,9 +40,12 @@ registerStripeRoutes(http, components.stripe, { webhookPath: "/stripe/webhook" }
 // longer prefixes win over the static catch-all below.
 registerSiteRoutes(http);
 
-// Static site: serves the Vite build (the React app) from the deployment
-// root. The app routes by URL fragment only, so an unknown path is a real
-// 404 rather than a second copy of the home page.
-registerStaticRoutes(http, components.staticHosting, { spaFallback: false });
+// Static site, LAST: the Vite build (the React app) from the deployment
+// root, served by the static-hosting component's handler. The app routes by
+// URL fragment only, so an unknown path is a real 404 rather than a second
+// copy of the home page. registerStaticSite wraps that handler so the home
+// page can answer agents in markdown and a 404 comes back in the form the
+// caller asked for; never call registerStaticRoutes here as well.
+registerStaticSite(http);
 
 export default http;

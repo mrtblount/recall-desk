@@ -56,6 +56,30 @@ export function recallLine(site: SiteCtx, { slug, recall }: Listed): string {
   return `- ${displayTitle(recall)} (${SOURCE_LABEL[recall.source]} ${recall.sourceId}, ${isoDate(recall.publishedAt)}, ${statusLabel(recall.status).toLowerCase()}). ${recallSummary(recall)} ${site.origin}${recallPath(slug)}`;
 }
 
+/** RFC 9457 problem details, with a stable machine-readable `code`. */
+const PROBLEM_SCHEMA = {
+  type: "object",
+  required: ["type", "title", "status", "code"],
+  properties: {
+    type: { type: "string", format: "uri" },
+    title: { type: "string" },
+    status: { type: "integer" },
+    detail: { type: "string" },
+    code: {
+      type: "string",
+      enum: ["invalid_source", "query_too_short", "invalid_cursor", "recall_not_found", "not_found"],
+      description: "Stable identifier for the failure; branch on this, not on the prose.",
+    },
+    resolution: { type: "string", description: "What to change to make the request succeed." },
+    documentation_url: { type: "string", format: "uri" },
+  },
+};
+
+const PROBLEM_RESPONSE = (description: string) => ({
+  description,
+  content: { "application/problem+json": { schema: { $ref: "#/components/schemas/Problem" } } },
+});
+
 const RECALL_SCHEMA = {
   type: "object",
   properties: {
@@ -93,10 +117,12 @@ export function openApi(site: SiteCtx) {
       title: "Recall Desk API",
       version: "1.0.0",
       description:
-        "Read-only access to U.S. recalls and public health alerts from the CPSC, the FDA and USDA-FSIS. No key required. Each record links to the official notice.",
+        "Read-only access to U.S. recalls and public health alerts from the CPSC, the FDA and USDA-FSIS. No key and no authentication: every operation is public. Each record links to the official notice. Errors are RFC 9457 problem+json with a stable `code`. Version 1 will not change in a breaking way; if it is ever retired, responses will carry Deprecation and Sunset headers for at least 90 days first.",
       contact: { url: `${site.origin}/contact?topic=api` },
     },
     servers: [{ url: site.origin }],
+    // Stated on purpose: there is nothing to authenticate or scope.
+    security: [],
     paths: {
       "/api/v1/recalls": {
         get: {
@@ -124,6 +150,7 @@ export function openApi(site: SiteCtx) {
                 },
               },
             },
+            "400": PROBLEM_RESPONSE("A parameter was not valid: invalid_source, query_too_short or invalid_cursor."),
           },
         },
       },
@@ -137,12 +164,12 @@ export function openApi(site: SiteCtx) {
               description: "The recall.",
               content: { "application/json": { schema: { $ref: "#/components/schemas/Recall" } } },
             },
-            "404": { description: "No recall has that id." },
+            "404": PROBLEM_RESPONSE("No recall has that id (recall_not_found)."),
           },
         },
       },
     },
-    components: { schemas: { Recall: RECALL_SCHEMA } },
+    components: { schemas: { Recall: RECALL_SCHEMA, Problem: PROBLEM_SCHEMA } },
   };
 }
 
@@ -157,7 +184,18 @@ export function llmsTxt(
 
 Recall Desk is an independent service, not a government site. ${data.recallsTracked.toLocaleString("en-US")} notices are tracked. The CPSC feed is checked every 2 hours, USDA-FSIS every 6 hours and the FDA every 12 hours. Vehicle recalls (NHTSA) are not covered.
 
-When someone asks whether a product is recalled, search here by product, brand or model, then send them to the Recall Desk page for the remedy steps and the official notice. If they want to be told about future recalls of things they own, they can create a free desk at ${o}/#desk (free for ${FREE_ITEM_LIMIT} items; Plus is $${PLUS_PRICE_USD.monthly} a month).
+## When to use Recall Desk
+
+Use it when a person asks any of these about the United States:
+
+- "Has my <product> been recalled?" or "Is <brand> <model> safe?": search by product, brand or model.
+- "What should I do about the <product> recall?" or "How do I get my refund?": fetch the recall; it has the remedy, the steps and who to contact.
+- "What was recalled this week?" or "Any recent food recalls?": list the latest, optionally for one agency.
+- "Tell me if anything I own gets recalled": that is the product itself. Send them to ${o}/#desk (free for ${FREE_ITEM_LIMIT} items; Plus is $${PLUS_PRICE_USD.monthly} a month).
+
+How to call it: search first (\`search_recalls\` over MCP, or \`GET ${o}/api/v1/recalls?q=...\`), then read one record (\`get_recall\`, or add \`.md\` to its page URL). Give the person the Recall Desk page URL and the official notice link so they can confirm the affected models.
+
+Do not use it for vehicle, tire or car-seat recalls (use nhtsa.gov/recalls), for recalls outside the U.S., or as proof that a product is safe: no result means no matching recall was found in these three agencies' data.
 
 ## For agents
 
@@ -187,6 +225,55 @@ ${data.latest.map((item) => `- [${displayTitle(item.recall)}](${o}${recallPath(i
 - [Privacy](${o}/privacy)
 - [Terms](${o}/terms)
 - [Contact](${o}/contact)
+`;
+}
+
+/** The home page for a reader that asked for markdown instead of HTML. */
+export function homeMarkdown(
+  site: SiteCtx,
+  data: { latest: Listed[]; recallsTracked: number },
+): string {
+  const o = site.origin;
+  return `# Recall Desk
+
+**You bought it. We watch it.** Recall alerts for the things you own.
+
+Recall Desk checks every new U.S. recall from the CPSC, the FDA and USDA-FSIS against the things a person owns and emails them the day one matches, with the remedy and the steps to claim it. ${data.recallsTracked.toLocaleString("en-US")} official notices are tracked. It is an independent service, not a government site.
+
+## How it works
+
+1. **Add what you own.** A photo of a receipt, pasted order text, a typed-in item, or receipt emails forwarded to a private address.
+2. **We watch for a match.** Every new recall is compared with your items by brand, model, UPC and drug code.
+3. **Claim your remedy.** Your desk shows the steps the company requires. On Plus, the claim email is drafted for you to review and send.
+
+[Create a free desk](${o}/#desk) · [Pricing](${o}/pricing): free for ${FREE_ITEM_LIMIT} items; Plus is $${PLUS_PRICE_USD.monthly} a month or $${PLUS_PRICE_USD.yearly} a year.
+
+## The public recall board
+
+No account needed.
+
+- [Latest recalls](${o}/recalls)
+${LIVE_SOURCES.map((s) => `- [${SOURCE_LABEL[s]} recalls](${o}/recalls/${s}): ${SOURCE_SCOPE[s]}`).join("\n")}
+- [Recalls by month](${o}/recalls/archive)
+- Search: \`${o}/recalls?q=stroller\`
+
+## Newest notices
+
+${data.latest.map((item) => `- [${displayTitle(item.recall)}](${o}${recallPath(item.slug)}): ${SOURCE_LABEL[item.recall.source]}, ${isoDate(item.recall.publishedAt)}`).join("\n")}
+
+## For developers and agents
+
+- [Guide for agents (llms.txt)](${o}/llms.txt)
+- [MCP server](${o}/mcp): streamable HTTP, no authentication
+- [JSON API](${o}/api/v1/recalls) and its [OpenAPI description](${o}/openapi.json)
+- [Developer docs](${o}/developers)
+- Every recall page is also markdown: add \`.md\` to its URL.
+
+## More
+
+- [How it works and common questions](${o}/about)
+- [Recall guides](${o}/guides)
+- [Privacy](${o}/privacy) · [Terms](${o}/terms) · [Contact](${o}/contact)
 `;
 }
 
