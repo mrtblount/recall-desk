@@ -2,17 +2,17 @@
 
 - **Project:** Recall Desk
 - **Event:** Convex All Gas Hackathon
-- **What it does:** Watches the federal recall feeds (CPSC, FDA, USDA-FSIS) against the retailer receipts you forward by email, alerts you the day something you own is recalled, and files the claim with the manufacturer for you.
+- **What it does:** Watches the federal recall feeds (CPSC, FDA, USDA-FSIS) against the things you own (receipt photos, pasted text, typed items or forwarded receipt emails), alerts you the day one is recalled, and drafts the claim for you to send.
 - **Live app:** https://www.recalldesk.store (custom domain since 2026-11-04; recalldesk.store redirects there; the original https://tremendous-bullfrog-311.convex.site still works)
 - **Repo:** https://github.com/mrtblount/recall-desk
 - **Frontend:** Convex static hosting
 - **Convex deployment:** https://tremendous-bullfrog-311.convex.cloud
-- **Components:** @convex-dev/static-hosting, @firecrawl/firecrawl-convex, @agentmail/convex, @convex-dev/workpool (crawlPool, llmPool)
+- **Components:** @convex-dev/static-hosting, @firecrawl/firecrawl-convex, @agentmail/convex, @convex-dev/workpool (crawlPool, llmPool), @convex-dev/stripe
 - **Convex features:** schema, tables, indexes, full-text search index, queries, mutations, actions, internal functions, paginated queries, realtime queries, HTTP actions, crons, scheduled functions (workpool), file storage, system tables, components, tests (convex-test)
 - **Auth:** Convex Auth
 - **AI models:** gpt-5.6-luna (receipt extraction incl. vision, match adjudication, remedy extraction, claim drafting; terra staged for escalation)
 - **Started:** 2026-08-30T06:30:40Z
-- **Last updated:** 2026-11-04T19:34:28Z
+- **Last updated:** 2026-12-08T23:35:53Z
 
 ## What this is
 
@@ -20,7 +20,7 @@ Recall Desk is a single-purpose everyday app: **forward your receipts once, and 
 
 - **Demo video:** https://tremendous-bullfrog-311.convex.cloud/api/storage/d69bb6e6-5258-4a13-b609-7812cd8bf50f (2:45, narrated screen capture of the production site; download copy at https://tremendous-bullfrog-311.convex.site/demo.mp4)
 - **Stack:** Convex (database, queries, actions, crons, workpool, static hosting) · Firecrawl (recall feeds + remedy portals) · AgentMail (receipts in, claims out, replies back) · OpenAI (receipt extraction, remedy-procedure extraction, match adjudication, claim drafting) · Vite + React + TypeScript
-- **Built by:** Tony Blount, solo, with Claude Code as the coding agent. Every line in this repo was written for this hackathon, starting 2026-08-30.
+- **Built by:** Tony Blount, solo, with Claude Code as the coding agent. Every line up to the 2026-09-22 deadline was written for this hackathon, starting 2026-08-30; entries dated after that are post-hackathon work on the same repo.
 
 ## How to run
 
@@ -296,3 +296,18 @@ Recording it found one more real bug: the sign-in form reused the same input acr
 
 ### 2026-11-04 - 2ea490d (custom domain)
 Post-hackathon housekeeping: production now lives at **https://www.recalldesk.store**, a Convex custom domain on the HTTP-actions host (CNAME to `convex.domains` plus the `_convex_domains` TXT verification record, both on Vercel DNS; Convex verified it in about three minutes and issued the certificate). The bare `recalldesk.store` never verified: Convex's check wants a CNAME, and Vercel's ALIAS flattening at the root sat unverified for 40 minutes. So the root is owned by a one-file Vercel project (`infra/apex-redirect/vercel.json`) that 308-redirects every path, query intact, to `www`. Recall-alert emails now link to `www` (`convex/match.ts`) and the production `SITE_URL` points there; `CONVEX_SITE_URL` was deliberately left at its default so the Convex Auth token issuer did not change and no signed-in user was logged out. The original `.convex.site` URL and the AgentMail webhook keep working unchanged. Verified on production: the page, assets, the auth `.well-known` route and `demo.mp4` serve over `www`; the live board loaded its realtime data in a headless browser with no console errors; the root redirect was checked over public DNS.
+
+### 2026-12-08 - 69aa938 (public launch)
+Post-hackathon: the app became a product. **Every recall now has its own crawlable page.** Convex HTTP actions render plain HTML with no client JavaScript: a page per recall on a stable slug, hubs per agency, a monthly archive, server-side search, three guides, pricing, about and legal pages (`convex/site/`). The slug lives in a slim `recallPages` table written in the same mutation as every recall upsert and stamped once, so a URL survives a later title change; the sitemap and archive read those rows and never the full documents. Around it: `robots.txt`, a sitemap index split by year (2,457 recall URLs on production), an Atom feed, JSON-LD on every page, and IndexNow pings for new and changed recalls. A deployment without `PUBLIC_ORIGIN` answers `noindex` and disallows crawling, so dev never competes with production, and the same pages on the `.convex.site` host do the same.
+
+**Agents can read it directly.** `/llms.txt`, a markdown twin of every recall page (`.md` or `Accept: text/markdown`), a read-only JSON API with an OpenAPI description, and a stateless MCP server at `/mcp` (`search_recalls`, `get_recall`, `latest_recalls`) written straight on JSON-RPC inside an HTTP action (`convex/site/mcp.ts`). No key for any of it.
+
+**Plans, enforced on the server.** Free watches 10 items; Plus (5 USD a month, 48 a year) watches 1,000 and drafts claim emails (`convex/plans.ts`, `convex/billing.ts`). The plan is read from the `@convex-dev/stripe` component's tables, which signed webhooks keep current. The item limit is checked in the mutation that inserts, and before any model call for pasted text, photos and forwarded mail; a receipt that fits nothing is ledgered as `over_limit`, a terminal state the stalled-extraction cron cannot retry. Stripe Checkout and the customer portal are two actions; product, prices (found by lookup key), portal configuration and webhook endpoint come from an idempotent setup action.
+
+**Claims are honest about who sends.** Third-party sends from the app stay on the owner allowlist, unchanged. So the reviewed draft now opens in the user's own mail app (`src/lib/mailto.ts`), and "I've sent it" records it on the timeline; the in-app send button appears only when the recipient passes the same allowlist test the send guard uses (`convex/claims.ts`, `convex/mail.ts`).
+
+Also: the React board links to the real pages instead of opening dialogs; `index.html` carries a no-JavaScript shell that mirrors the header and hero; unknown paths are real 404s; the sign-up cap went from 1,000 to 5,000.
+
+Verified: 118 tests pass (12 new for plans, limits and claims, 5 for the mailto builder, 17 for slugs and escaping). On the dev deployment in a real browser: a new account by emailed code, ten typed items accepted and the eleventh refused with the upgrade message, a typed helmet matched its CPSC recall at 98%, the Free claim screen showed the upgrade prompt, and with Plus granted the draft, send-from-own-email, reopen and resolve steps all recorded. On production: every public route answered, `robots.txt` allowed crawling on the canonical host and refused it on the `.convex.site` host, IndexNow accepted 2,467 URLs, the MCP server answered a search on the live domain, a new account signed in, live Checkout showed the right plan and price, the billing portal opened, and Stripe's `customer.created` event arrived through the signed webhook and was recorded. Not exercised: a real payment, so the subscription events that turn a desk to Plus have only been proven in tests against the component's own handlers.
+
+Convex features: HTTP actions (`convex/site/routes.ts`), components (`convex/convex.config.ts`), indexes, full-text search, paginated queries, scheduled functions (`convex/recalls.ts`), actions (`convex/billing.ts`), tests (`convex/billing.test.ts`, `convex/site/text.test.ts`).
