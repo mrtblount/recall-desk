@@ -7,12 +7,12 @@
 - **Repo:** https://github.com/mrtblount/recall-desk
 - **Frontend:** Convex static hosting
 - **Convex deployment:** https://tremendous-bullfrog-311.convex.cloud
-- **Components:** @convex-dev/static-hosting, @firecrawl/firecrawl-convex, @agentmail/convex, @convex-dev/workpool (crawlPool, llmPool), @convex-dev/stripe
+- **Components:** @convex-dev/static-hosting, @firecrawl/firecrawl-convex, @agentmail/convex, @convex-dev/workpool (crawlPool, llmPool), @convex-dev/stripe, @convex-dev/rate-limiter
 - **Convex features:** schema, tables, indexes, full-text search index, queries, mutations, actions, internal functions, paginated queries, realtime queries, HTTP actions, crons, scheduled functions (workpool), file storage, system tables, components, tests (convex-test)
 - **Auth:** Convex Auth
 - **AI models:** gpt-5.6-luna (receipt extraction incl. vision, match adjudication, remedy extraction, claim drafting; terra staged for escalation)
 - **Started:** 2026-08-30T06:30:40Z
-- **Last updated:** 2026-12-09T09:03:37Z
+- **Last updated:** 2026-12-09T19:43:18Z
 
 ## What this is
 
@@ -363,3 +363,12 @@ Verified: 281 tests pass, four of them against a stubbed service that always fai
 The agency's database came back about two hours after it went down, and the backfill finished: 351 production records gained their printed number in one four-and-a-half-minute run, and the three it could not number are the duplicates the agency has withdrawn, confirmed from the server as well as from a laptop. Getting there took three more corrections, each from something the live service did. The parameter added to a retry had been a fixed "try=2", which the service had stored along with its failure for an hour, so the retry address now carries the time. Notices from 1998 are numbered "99003b" by the service and printed "99-003b" on the notice (one release covered several recalls), so the letter is kept. And about 550 lookups in ten minutes, production and then dev, got a 403 from the network in front of the service, which lifted within minutes; lookups are now a second and a half apart and a refusal ends the run at once.
 
 Verified on production: all 369 listed CPSC records have a number in the printed form and no two share one; the pajamas recall reads "Recall number 26-554" and the 1998 iron recall "99-003b", both matching the agency's own pages; the two notices that shared a title are now told apart by number ("Magnetic Fidget Sliders Recalled (CPSC 26-664)" and "(CPSC 26-667)"); the markdown twin and the MCP search return the same numbers; the HTML of three such pages validates with no errors or warnings; a crawl of all 2,638 pages finds no two with the same title or description (one request in that crawl failed to connect and answered 200 on three retries). 282 tests pass. The dev deployment is in the same state.
+
+### 2026-12-09 - 96deb6d (search consoles verified; a request limit before the launch post)
+The domain is verified in Google Search Console (a TXT record in the domain's DNS), the sitemap is submitted, and the site is imported into Bing Webmaster Tools. The report said "Couldn't fetch" right after submitting; the sitemap index and its 19 child sitemaps were checked from outside (all 200, well-formed, 2,638 addresses) and Google's own live test fetched it, so that status is Google not having read the file yet.
+
+The JSON API and the MCP endpoint are free and keyless, so before the launch post each caller is limited to 120 requests a minute on each (`convex/site/limits.ts`, the `@convex-dev/rate-limiter` component, a token bucket keyed by a hash of the caller's address, IPv6 grouped by /64). Every answer carries the IETF draft's `RateLimit-Policy` and `RateLimit` headers plus the older three names; a request over the limit gets 429 with `Retry-After`. Pages, feeds and sitemaps are not limited. Counters are cleared daily, and the privacy page says what is kept.
+
+Two things the dev deployment taught. Which header names the caller: only `cf-connecting-ip`, which Cloudflare sets itself (a request arriving with one is refused with 403, and a forged `x-forwarded-for` is replaced). And the first version failed open the wrong way: 40 simultaneous requests from one address made the counter's write conflict, the error was treated as "let it through", and only 12 of 300 were refused. A conflict now retries briefly and then counts as over the limit: 164 of 300 refused, which is the 120 allowance plus what refilled, while a client sending ten at a time is not refused at all.
+
+Verified on production: API and MCP answers carry the headers; a burst is refused with the documented 429; three requests from an outside network were answered in full while the test machine's own allowance was exhausted, so callers do not share one; the home page, recall pages, sitemap, feed and robots.txt carry no limit. 290 tests pass.
