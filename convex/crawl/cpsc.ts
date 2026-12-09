@@ -541,6 +541,8 @@ export const reconcileStoredTitles = internalAction({
 const BACKFILL_RUN_MS = 5 * 60 * 1000;
 const BACKFILL_RETRY_MS = 30 * 60 * 1000;
 const BACKFILL_MAX_ATTEMPTS = 96;
+/** This many records in a row without an answer and the run stops for now. */
+const BACKFILL_FAILURES_IN_A_ROW = 3;
 
 /** Runs of the backfill that are scheduled and have not started. */
 export const backfillsWaiting = internalQuery({
@@ -584,7 +586,21 @@ export const backfillRecallNumbers = internalAction({
     let fetched = 0;
     let numbered = 0;
     let notFound = 0;
+    let skipped = 0;
+    let failuresInARow = 0;
     const tally = (done: boolean, waitingOnService: boolean) => ({ fetched, numbered, notFound, done, waitingOnService });
+    /** Come back in 30 minutes, unless a retry is already waiting or the two days are up. */
+    const retryLater = async (from: string | null): Promise<string> => {
+      const waiting: number = await ctx.runQuery(internal.crawl.cpsc.backfillsWaiting, {});
+      if (waiting > 0) return "a retry is already waiting";
+      if (attempt >= BACKFILL_MAX_ATTEMPTS) return "giving up";
+      await ctx.scheduler.runAfter(BACKFILL_RETRY_MS, internal.crawl.cpsc.backfillRecallNumbers, {
+        cursor: from,
+        attempt: attempt + 1,
+        retry: true,
+      });
+      return "retrying in 30 minutes";
+    };
     // Another retry is already waiting: one chain is enough.
     if (args.retry === true && (await ctx.runQuery(internal.crawl.cpsc.backfillsWaiting, {})) > 0) {
       return tally(false, true);
@@ -602,7 +618,19 @@ export const backfillRecallNumbers = internalAction({
             outOfTime = true;
             break;
           }
-          const json = await serviceRecords(`${API_BASE}&RecallID=${encodeURIComponent(sourceId)}`, 25_000);
+          let json: unknown[];
+          try {
+            json = await serviceRecords(`${API_BASE}&RecallID=${encodeURIComponent(sourceId)}`, 25_000);
+          } catch (error) {
+            // One record failing is not the service being down: it answers
+            // some requests and not others on a bad day. Leave this record
+            // for the next run and go on; stop only when several in a row fail.
+            skipped++;
+            failuresInARow++;
+            if (failuresInARow >= BACKFILL_FAILURES_IN_A_ROW) throw error;
+            continue;
+          }
+          failuresInARow = 0;
           fetched++;
           const record = json.find(
             (raw) =>
@@ -619,22 +647,11 @@ export const backfillRecallNumbers = internalAction({
           docs.push(await hashed(mapped));
         }
       } catch (error) {
-        // Keep what was read, then come back to this same page later.
+        // Keep what was read, then come back later. From the start: records
+        // skipped on earlier pages are still without a number.
         if (docs.length > 0) await upsertInBatches(ctx, docs, 0, 5);
-        const waiting: number = await ctx.runQuery(internal.crawl.cpsc.backfillsWaiting, {});
-        const retry = attempt < BACKFILL_MAX_ATTEMPTS && waiting === 0;
-        if (retry) {
-          await ctx.scheduler.runAfter(BACKFILL_RETRY_MS, internal.crawl.cpsc.backfillRecallNumbers, {
-            cursor,
-            attempt: attempt + 1,
-            retry: true,
-          });
-        }
-        console.warn(
-          `CPSC recall-number backfill paused after ${fetched} records (${String(error)}); ${
-            retry ? "retrying in 30 minutes" : waiting > 0 ? "a retry is already waiting" : "giving up"
-          }`,
-        );
+        const next = await retryLater(null);
+        console.warn(`CPSC recall-number backfill paused after ${fetched} records (${String(error)}); ${next}`);
         return tally(false, true);
       }
       if (docs.length > 0) await upsertInBatches(ctx, docs, 0, 5);
@@ -644,6 +661,11 @@ export const backfillRecallNumbers = internalAction({
         return tally(false, false);
       }
       if (page.nextCursor === null) {
+        if (skipped > 0) {
+          const next = await retryLater(null);
+          console.warn(`CPSC recall-number backfill: ${numbered} numbered, ${skipped} records got no answer; ${next}`);
+          return tally(false, true);
+        }
         console.log(`CPSC recall-number backfill done: fetched=${fetched} numbered=${numbered} notFound=${notFound}`);
         return tally(true, false);
       }

@@ -3,7 +3,7 @@ import workpool from "@convex-dev/workpool/test";
 import { convexTest } from "convex-test";
 import { afterEach, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
-import { hashed } from "./crawl/cpsc";
+import { fetchAndMapCpsc, hashed } from "./crawl/cpsc";
 import schema from "./schema";
 import { homeMarkdown, llmsTxt, recallJson, recallLine } from "./site/api";
 import { recallMarkdown, recallPage } from "./site/pages";
@@ -574,6 +574,26 @@ const serviceRecord = (id: number, number: string | null) => ({
   RemedyOptions: [{ Option: "Refund" }],
 });
 
+/**
+ * Run something that waits on timers (the pauses between tries) without
+ * waiting for real: the clock moves a second at a time, and real work such as
+ * hashing gets a turn in between, until it settles. Five minutes of clock at
+ * most, so the 30-minute retry it may schedule never fires here.
+ */
+const realTimeout = globalThis.setTimeout;
+async function withClock<T>(start: () => Promise<T>): Promise<T> {
+  vi.useFakeTimers();
+  let settled = false;
+  const pending = start().finally(() => {
+    settled = true;
+  });
+  for (let second = 0; second < 300 && !settled; second++) {
+    await vi.advanceTimersByTimeAsync(1000);
+    await new Promise((resolve) => realTimeout(resolve, 0));
+  }
+  return await pending;
+}
+
 test("the backfill gives stored CPSC rows their printed number and leaves a withdrawn record alone", async () => {
   const t = convexTest(schema, modules);
   workpool.register(t, "llmPool");
@@ -606,26 +626,52 @@ test("the backfill gives stored CPSC rows their printed number and leaves a with
   expect(asked).toEqual(["20002"]);
 });
 
+test("a service that answers some requests and not others still makes progress", async () => {
+  const t = convexTest(schema, modules);
+  // Three rows exactly as an earlier crawl stored them, before the number was read.
+  vi.stubGlobal(
+    "fetch",
+    async () => new Response(JSON.stringify([20001, 20002, 20003].map((id) => serviceRecord(id, null))), { status: 200 }),
+  );
+  await t.mutation(internal.recalls.upsertBatchFromCrawl, { docs: (await fetchAndMapCpsc("2026-11-01")).docs });
+  vi.stubGlobal("fetch", async (url: string) => {
+    const id = new URL(url).searchParams.get("RecallID")!;
+    // 20002 gets the service's error every time; the others are answered.
+    return id === "20002"
+      ? new Response(JSON.stringify([{ RecallID: 0, Title: "Error retrieving Recalls: The underlying provider failed on Open." }]), { status: 200 })
+      : new Response(JSON.stringify([serviceRecord(Number(id), "26701")]), { status: 200 });
+  });
+  const outcome = await withClock(() => t.action(internal.crawl.cpsc.backfillRecallNumbers, {}));
+  // Two got their number; the run is not "done", and it will come back for the third.
+  expect(outcome).toEqual({ fetched: 2, numbered: 2, notFound: 0, done: false, waitingOnService: true });
+  expect(await t.query(internal.crawl.cpsc.backfillsWaiting, {})).toBe(1);
+  const numbers = await t.run(async (ctx) =>
+    Object.fromEntries((await ctx.db.query("recalls").collect()).map((r) => [r.sourceId, r.recallNumber ?? null])),
+  );
+  expect(numbers).toEqual({ "20001": "26-701", "20002": null, "20003": "26-701" });
+});
+
 test("a failing service pauses the backfill with one retry waiting, however often it is started", async () => {
   const t = convexTest(schema, modules);
   await t.mutation(internal.recalls.upsertBatchFromCrawl, {
-    docs: [doc({ sourceId: "20001", contentHash: "a", url: "https://www.cpsc.gov/Recalls/2026/A" })],
+    docs: ["20001", "20002", "20003", "20004"].map((sourceId) =>
+      doc({ sourceId, contentHash: sourceId, url: `https://www.cpsc.gov/Recalls/2026/${sourceId}` }),
+    ),
   });
-  vi.useFakeTimers();
   vi.stubGlobal(
     "fetch",
-    async () =>
-      new Response(JSON.stringify([{ RecallID: 0, Title: "Error retrieving Recalls: The underlying provider failed on Open." }]), {
+    async () => {
+      asked++;
+      return new Response(JSON.stringify([{ RecallID: 0, Title: "Error retrieving Recalls: The underlying provider failed on Open." }]), {
         status: 200,
-      }),
+      });
+    },
   );
-  const start = async () => {
-    const outcome = t.action(internal.crawl.cpsc.backfillRecallNumbers, {});
-    // Past the pauses between its three tries, well short of the 30-minute retry.
-    await vi.advanceTimersByTimeAsync(10_000);
-    return await outcome;
-  };
+  let asked = 0;
+  const start = () => withClock(() => t.action(internal.crawl.cpsc.backfillRecallNumbers, {}));
   expect(await start()).toEqual({ fetched: 0, numbered: 0, notFound: 0, done: false, waitingOnService: true });
+  // Three records in a row without an answer (three tries each) and it stopped: the fourth was not asked for.
+  expect(asked).toBe(9);
   expect(await t.query(internal.crawl.cpsc.backfillsWaiting, {})).toBe(1);
   // Started by hand a second time: still one retry waiting, not two.
   expect(await start()).toMatchObject({ done: false, waitingOnService: true });
