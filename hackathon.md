@@ -12,7 +12,7 @@
 - **Auth:** Convex Auth
 - **AI models:** gpt-5.6-luna (receipt extraction incl. vision, match adjudication, remedy extraction, claim drafting; terra staged for escalation)
 - **Started:** 2026-08-30T06:30:40Z
-- **Last updated:** 2026-12-09T00:09:40Z
+- **Last updated:** 2026-12-09T04:17:47Z
 
 ## What this is
 
@@ -323,3 +323,16 @@ Convex features: HTTP actions (`convex/site/routes.ts`), indexes and paginated q
 
 ### 2026-12-09 - 329be75 (sign-in code limit)
 Requesting a sign-in code emails whatever address was typed, so one address now gets at most 5 codes in ten minutes and 15 in a day (`convex/signInThrottle.ts`). Convex Auth hands the action ctx to `sendVerificationRequest` at runtime, which is where the check runs; it fails open, so a broken limiter can never be the reason nobody signs in. Testing it in a browser showed a side effect worth writing down: the library has already replaced the previous code by the time the send is refused, so the message tells the person their earlier codes no longer work. Also changed: the sample-flow wording now says what happens (we draft, you review and send). Verified on dev and on production with real emailed codes; 142 tests pass.
+
+### 2026-12-09 - c68f570 (search and answer-engine pass, mobile, own-domain mail)
+A crawl of all 2,641 live pages, with the fixes it called for. Before: the median title was 102 characters and 2,338 were too long for a search result, 165 pages shared a title, 166 shared a description, "N/A" was printed as a unit count, 713 page addresses trailed off on a dangling word ("…-due-to", "…-recalled-by"), and no page was free of findings. After: every title fits in 65 characters and every description in 158, no two descriptions are alike, and 2,274 pages have no findings at all. A recall title is now the headline up to its reason, with the month where it fits; FDA records carry FDA's own number, which is what tells one lot from the next (`convex/site/text.ts`). Addresses are built from the same headline lead; 2,347 pages moved and each old address answers with a permanent redirect (`convex/site/data.ts`).
+
+Also in this pass: every page has a markdown twin at `<path>.md`, converted from its own HTML with crawled text escaped (`convex/site/markdown.ts`); link previews state their image size and alt text; every Article carries an image and a publisher logo, and the seven pages with no structured data have it (the developer page adds Dataset and WebAPI); listing pages no longer skip a heading level; robots.txt names the AI crawlers and states content signals; the sitemap dates every URL; a favicon.ico, a touch icon, a web manifest and a security.txt exist. The W3C validator reports no errors or warnings on the server-rendered pages and the schema.org validator none on any page type.
+
+Two things found by looking rather than by crawling. Plain http on the custom domain served pages without redirecting: the request reaches an HTTP action with an https URL and `x-forwarded-proto: https` either way, and only Cloudflare's `cf-visitor` header carries the scheme the visitor used, so every route now checks it, redirects, and sends HSTS (`convex/site/routes.ts`). And on phones the page could slide sideways: a long unbreakable string in a recall notice made the page 382px wide on a 375px screen. Long text now wraps and the page cannot be panned sideways; checked in WebKit at five phone widths on every kind of page and on the signed-in desk.
+
+Mail now uses the product's own domain. The domain is registered with the mail provider, its five DNS records verify, sign-in codes and alerts are sent from an address on it, and the receipt-forwarding address shown on the desk is on it too. The original forwarding address keeps working: the alias is matched against both, whole address to whole address (`convex/emailParse.ts`). Verified on production: a code arrived from the new sender and signed in, a receipt forwarded to the new address became an item, and so did one sent to the old address. A real payment was also verified today: a card payment in live mode turned a desk to Plus within seconds.
+
+Verified: 256 tests pass (`convex/siteSeo.test.ts` is new). Still open: 18 pairs of pages share a title because the agency itself published the same notice twice or expanded a recall under the same headline; page-speed was not measured with Lighthouse in this pass.
+
+Convex features: HTTP actions (`convex/site/routes.ts`), internal queries and mutations with pagination (`convex/site/data.ts`), scheduled functions (IndexNow), environment variables (`convex/convex.config.ts`), tests with convex-test.
