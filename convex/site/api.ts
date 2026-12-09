@@ -8,6 +8,7 @@ import {
   LIVE_SOURCES,
   mdInline,
   noticeKind,
+  publicNumber,
   SOURCE_LABEL,
   SOURCE_NAME,
   SOURCE_SCOPE,
@@ -33,7 +34,8 @@ export function recallJson(site: SiteCtx, { slug, recall }: Listed) {
     agency: SOURCE_LABEL[recall.source],
     agency_name: SOURCE_NAME[recall.source],
     source: recall.source,
-    recall_number: recall.sourceId,
+    recall_number: publicNumber(recall),
+    source_record_id: recall.sourceId,
     status: recall.status,
     published_at: isoDate(recall.publishedAt),
     hazard: recall.hazard,
@@ -54,7 +56,9 @@ export function recallJson(site: SiteCtx, { slug, recall }: Listed) {
 
 /** One line per recall for tool output an agent will read in context. */
 export function recallLine(site: SiteCtx, { slug, recall }: Listed): string {
-  return `- ${mdInline(displayTitle(recall))} (${SOURCE_LABEL[recall.source]} ${mdInline(recall.sourceId)}, ${isoDate(recall.publishedAt)}, ${statusLabel(recall.status).toLowerCase()}). ${mdInline(recallSummary(recall))} ${site.origin}${recallPath(slug)}`;
+  const number = publicNumber(recall);
+  const cited = number !== null ? mdInline(number) : `record ${mdInline(recall.sourceId)}`;
+  return `- ${mdInline(displayTitle(recall))} (${SOURCE_LABEL[recall.source]} ${cited}, ${isoDate(recall.publishedAt)}, ${statusLabel(recall.status).toLowerCase()}). ${mdInline(recallSummary(recall))} ${site.origin}${recallPath(slug)}`;
 }
 
 /** RFC 9457 problem details, with a stable machine-readable `code`. */
@@ -92,7 +96,16 @@ const RECALL_SCHEMA = {
     agency: { type: "string", enum: ["CPSC", "FDA", "USDA-FSIS"] },
     agency_name: { type: "string" },
     source: { type: "string", enum: [...LIVE_SOURCES] },
-    recall_number: { type: "string", description: "The agency's own record number." },
+    recall_number: {
+      type: ["string", "null"],
+      description:
+        "The number printed on the agency's notice, the one to quote to the company: CPSC 26-554, FDA F-0123-2027, FSIS 019-2026. Null for a CPSC notice whose number has not been read yet.",
+    },
+    source_record_id: {
+      type: "string",
+      description:
+        "The record's key in the agency's own data service. The same as recall_number for the FDA and FSIS; for the CPSC it is the SaferProducts RecallID.",
+    },
     status: { type: "string", enum: ["active", "expanded", "closed"] },
     published_at: { type: "string", format: "date" },
     hazard: { type: "string" },

@@ -11,7 +11,8 @@ import {
   type QueryCtx,
 } from "../_generated/server";
 import schema, { vRecallStatus, vSource } from "../schema";
-import { displayTitle, monthKey, monthRange, recallSlug } from "./text";
+import { SITE_NAME } from "./html";
+import { displayTitle, monthKey, monthRange, noticeKey, recallSlug, seoTitle } from "./text";
 
 /** True when `stored` is `fresh` itself or `fresh` with a collision bump
  * ("…-cpsc-10987-2"): either way it is the slug the rules produce. */
@@ -29,7 +30,17 @@ function sameSlug(stored: string, fresh: string): boolean {
 
 type SlugFields = Pick<
   Doc<"recalls">,
-  "source" | "sourceId" | "title" | "productDesc" | "brandNames" | "publishedAt"
+  | "source"
+  | "sourceId"
+  | "title"
+  | "productDesc"
+  | "brandNames"
+  | "publishedAt"
+  | "url"
+  | "hazard"
+  | "remedySummary"
+  | "description"
+  | "recallNumber"
 >;
 
 /**
@@ -46,10 +57,8 @@ export async function ensureRecallPage(
   status: Doc<"recalls">["status"],
   changedAt: number | null,
 ): Promise<string> {
-  const existing = await ctx.db
-    .query("recallPages")
-    .withIndex("by_recallId", (q) => q.eq("recallId", recallId))
-    .unique();
+  const existing = await pageRowOf(ctx, recallId);
+  let slug: string;
   if (existing !== null) {
     const patch: Partial<Doc<"recallPages">> = {};
     const title = displayTitle(recall);
@@ -60,29 +69,195 @@ export async function ensureRecallPage(
     if (Object.keys(patch).length > 0) {
       await ctx.db.patch("recallPages", existing._id, patch);
     }
-    return existing.slug;
+    slug = existing.slug;
+  } else {
+    const base = recallSlug(recall);
+    slug = base;
+    for (let bump = 2; bump <= 12; bump++) {
+      const taken = await ctx.db
+        .query("recallPages")
+        .withIndex("by_slug", (q) => q.eq("slug", slug))
+        .unique();
+      if (taken === null) break;
+      slug = `${base}-${bump}`;
+    }
+    await ctx.db.insert("recallPages", {
+      recallId,
+      slug,
+      source: recall.source,
+      title: displayTitle(recall),
+      status,
+      publishedAt: recall.publishedAt,
+      updatedAt: changedAt ?? recall.publishedAt,
+    });
   }
-  const base = recallSlug(recall);
-  let slug = base;
-  for (let bump = 2; bump <= 12; bump++) {
-    const taken = await ctx.db
-      .query("recallPages")
-      .withIndex("by_slug", (q) => q.eq("slug", slug))
-      .unique();
-    if (taken === null) break;
-    slug = `${base}-${bump}`;
-  }
-  await ctx.db.insert("recallPages", {
-    recallId,
-    slug,
-    source: recall.source,
-    title: displayTitle(recall),
-    status,
-    publishedAt: recall.publishedAt,
-    updatedAt: changedAt ?? recall.publishedAt,
-  });
+  await settlePageRow(ctx, recallId, recall);
   return slug;
 }
+
+async function pageRowOf(ctx: QueryCtx, recallId: Id<"recalls">): Promise<Doc<"recallPages"> | null> {
+  return await ctx.db
+    .query("recallPages")
+    .withIndex("by_recallId", (q) => q.eq("recallId", recallId))
+    .unique();
+}
+
+/** Of several records for one notice, the one to show: the fullest, then
+ * the one the agency made first. */
+function fullest(copies: Array<Doc<"recalls">>): Doc<"recalls"> {
+  const score = (r: Doc<"recalls">) =>
+    (r.hazard.trim() !== "" ? 4 : 0) + (r.remedySummary.trim() !== "" ? 2 : 0) + (r.description.trim() !== "" ? 1 : 0);
+  const order = (r: Doc<"recalls">) => (/^\d+$/.test(r.sourceId) ? Number(r.sourceId) : Number.MAX_SAFE_INTEGER);
+  return [...copies].sort(
+    (a, b) => score(b) - score(a) || order(a) - order(b) || a.sourceId.localeCompare(b.sourceId),
+  )[0];
+}
+
+/** A page stops counting toward the group that shared `key`. If that leaves
+ * one page with the title to itself, it goes back to the dated form. */
+async function leaveTitleGroup(ctx: MutationCtx, rowId: Id<"recallPages">, key: string): Promise<void> {
+  const rest = (
+    await ctx.db
+      .query("recallPages")
+      .withIndex("by_titleKey", (q) => q.eq("titleKey", key))
+      .take(4)
+  ).filter((r) => r._id !== rowId);
+  if (rest.length === 1 && rest[0].sharesTitle === true) {
+    await ctx.db.patch("recallPages", rest[0]._id, { sharesTitle: undefined });
+  }
+}
+
+/**
+ * The second half of every stamp. Two things a page row has to know that a
+ * single record cannot tell on its own:
+ *
+ * 1. Whether the record is a second copy of a notice another record already
+ *    covers. CPSC's service has listed one notice under two record ids
+ *    (verified 2026-12-09: 10985 to 10987 again as 10988 to 10990, the second
+ *    set without the hazard text). Two records published the same day with
+ *    the same official address are one notice: the fullest keeps its page,
+ *    the others point at it (twinOf), drop out of every list, and redirect.
+ *    CPSC only: FDA rows all share one address.
+ * 2. Whether another notice would get the same <title> (an agency reusing a
+ *    headline within a month). Both then end with their own number instead.
+ */
+export async function settlePageRow(
+  ctx: MutationCtx,
+  recallId: Id<"recalls">,
+  recall: SlugFields,
+): Promise<void> {
+  const row = await pageRowOf(ctx, recallId);
+  if (row === null) return;
+  let twinOf: Id<"recalls"> | undefined = row.twinOf;
+  if (recall.source === "cpsc") {
+    const sameDay = await ctx.db
+      .query("recalls")
+      .withIndex("by_source_and_publishedAt", (q) => q.eq("source", "cpsc").eq("publishedAt", recall.publishedAt))
+      .take(80);
+    const key = noticeKey(recall.url);
+    const copies = sameDay.filter((r) => noticeKey(r.url) === key);
+    if (copies.length > 1 && copies.some((r) => r._id === recallId)) {
+      const primary = fullest(copies);
+      for (const copy of copies) {
+        const want = copy._id === primary._id ? undefined : primary._id;
+        if (copy._id === recallId) {
+          twinOf = want;
+          continue;
+        }
+        const other = await pageRowOf(ctx, copy._id);
+        // A copy with no row yet settles itself when it is stamped.
+        if (other === null || other.twinOf === want) continue;
+        await ctx.db.patch("recallPages", other._id, {
+          twinOf: want,
+          ...(want !== undefined ? { titleKey: undefined, sharesTitle: undefined } : {}),
+        });
+        if (want !== undefined && other.titleKey !== undefined) await leaveTitleGroup(ctx, other._id, other.titleKey);
+      }
+    } else {
+      twinOf = undefined;
+    }
+  }
+  if (twinOf !== undefined) {
+    // A copy has no title of its own to keep apart.
+    if (row.twinOf !== twinOf || row.titleKey !== undefined || row.sharesTitle !== undefined) {
+      await ctx.db.patch("recallPages", row._id, { twinOf, titleKey: undefined, sharesTitle: undefined });
+    }
+    if (row.titleKey !== undefined) await leaveTitleGroup(ctx, row._id, row.titleKey);
+    return;
+  }
+  const titleKey = seoTitle(recall, SITE_NAME);
+  const others = (
+    await ctx.db
+      .query("recallPages")
+      .withIndex("by_titleKey", (q) => q.eq("titleKey", titleKey))
+      .take(12)
+  ).filter((r) => r._id !== row._id);
+  const shares = others.length > 0;
+  if (row.twinOf !== undefined || row.titleKey !== titleKey || (row.sharesTitle === true) !== shares) {
+    await ctx.db.patch("recallPages", row._id, {
+      twinOf: undefined,
+      titleKey,
+      sharesTitle: shares ? true : undefined,
+    });
+  }
+  for (const other of others) {
+    if (other.sharesTitle !== true) await ctx.db.patch("recallPages", other._id, { sharesTitle: true });
+  }
+  if (row.titleKey !== undefined && row.titleKey !== titleKey) await leaveTitleGroup(ctx, row._id, row.titleKey);
+}
+
+/** Maintenance, one batch: run settlePageRow over existing rows. Needed once
+ * after the rules it applies were introduced or changed; idempotent. */
+export const settlePageRowsBatch = internalMutation({
+  args: { paginationOpts: paginationOptsValidator },
+  returns: v.object({
+    checked: v.number(),
+    twins: v.number(),
+    sharing: v.number(),
+    nextCursor: v.union(v.string(), v.null()),
+  }),
+  handler: async (ctx, args) => {
+    const page = await ctx.db.query("recallPages").withIndex("by_publishedAt").paginate(args.paginationOpts);
+    for (const row of page.page) {
+      const recall = await ctx.db.get("recalls", row.recallId);
+      if (recall !== null) await settlePageRow(ctx, row.recallId, recall);
+    }
+    let twins = 0;
+    let sharing = 0;
+    for (const row of page.page) {
+      const now = await ctx.db.get("recallPages", row._id);
+      if (now?.twinOf !== undefined) twins++;
+      if (now?.sharesTitle === true) sharing++;
+    }
+    return { checked: page.page.length, twins, sharing, nextCursor: page.isDone ? null : page.continueCursor };
+  },
+});
+
+/** Two passes, because the first row of a pair is settled before the second
+ * has a titleKey to be found by; the second pass only counts. */
+export const settlePageRows = internalAction({
+  args: {},
+  returns: v.object({ checked: v.number(), twins: v.number(), sharing: v.number() }),
+  handler: async (ctx) => {
+    let totals = { checked: 0, twins: 0, sharing: 0 };
+    for (let pass = 0; pass < 2; pass++) {
+      totals = { checked: 0, twins: 0, sharing: 0 };
+      let cursor: string | null = null;
+      for (let batches = 0; batches < 400; batches++) {
+        const out: { checked: number; twins: number; sharing: number; nextCursor: string | null } =
+          await ctx.runMutation(internal.site.data.settlePageRowsBatch, {
+            paginationOpts: { numItems: 120, cursor },
+          });
+        totals.checked += out.checked;
+        totals.twins += out.twins;
+        totals.sharing += out.sharing;
+        if (out.nextCursor === null) break;
+        cursor = out.nextCursor;
+      }
+    }
+    return totals;
+  },
+});
 
 /** One batch of the backfill for recalls that predate recallPages. */
 export const backfillRecallPagesBatch = internalMutation({
@@ -167,21 +342,36 @@ export const slugDrift = internalQuery({
   },
 });
 
-/** Where a former address points now, or null if the slug was never one. */
+/** Where an address that is not a page leads now: a former address to the
+ * page that replaced it, and a second copy of a notice (twinOf) to the page
+ * of the record it copies. Null when the slug was never either. */
 export const currentSlugFor = internalQuery({
   args: { slug: v.string() },
   returns: v.union(v.string(), v.null()),
   handler: async (ctx, args) => {
-    const alias = await ctx.db
-      .query("recallSlugAliases")
-      .withIndex("by_slug", (q) => q.eq("slug", args.slug))
-      .first();
-    if (alias === null) return null;
-    const page = await ctx.db
+    let recallId: Id<"recalls"> | null = null;
+    const own = await ctx.db
       .query("recallPages")
-      .withIndex("by_recallId", (q) => q.eq("recallId", alias.recallId))
+      .withIndex("by_slug", (q) => q.eq("slug", args.slug))
       .unique();
-    return page?.slug ?? null;
+    if (own !== null) {
+      recallId = own.twinOf ?? null;
+    } else {
+      const alias = await ctx.db
+        .query("recallSlugAliases")
+        .withIndex("by_slug", (q) => q.eq("slug", args.slug))
+        .first();
+      recallId = alias?.recallId ?? null;
+    }
+    // Follow a copy to the record that keeps the page (one step is all there
+    // is: a kept record is never itself a copy).
+    for (let step = 0; step < 2 && recallId !== null; step++) {
+      const page = await pageRowOf(ctx, recallId);
+      if (page === null) return null;
+      if (page.twinOf === undefined) return page.slug === args.slug ? null : page.slug;
+      recallId = page.twinOf;
+    }
+    return null;
   },
 });
 
@@ -268,9 +458,13 @@ const recallRow = schema.doc("recalls");
 export const vListed = v.object({ slug: v.string(), recall: recallRow });
 export type Listed = { slug: string; recall: Doc<"recalls"> };
 
+/** Rows that are pages in their own right: a second copy of a notice
+ * (twinOf) is never listed anywhere. */
+const kept = (rows: Array<Doc<"recallPages">>) => rows.filter((r) => r.twinOf === undefined);
+
 export async function hydrate(ctx: QueryCtx, rows: Array<Doc<"recallPages">>): Promise<Listed[]> {
   const out: Listed[] = [];
-  for (const row of rows) {
+  for (const row of kept(rows)) {
     const recall = await ctx.db.get("recalls", row.recallId);
     if (recall !== null) out.push({ slug: row.slug, recall });
   }
@@ -286,6 +480,8 @@ export const pageBySlug = internalQuery({
       updatedAt: v.number(),
       recall: recallRow,
       related: v.array(pageRow),
+      /** Another notice would get the same <title>: see settlePageRow. */
+      sharesTitle: v.boolean(),
     }),
     v.null(),
   ),
@@ -294,19 +490,22 @@ export const pageBySlug = internalQuery({
       .query("recallPages")
       .withIndex("by_slug", (q) => q.eq("slug", args.slug))
       .unique();
-    if (page === null) return null;
+    // A second copy of a notice is not a page: currentSlugFor says where its
+    // address leads.
+    if (page === null || page.twinOf !== undefined) return null;
     const recall = await ctx.db.get("recalls", page.recallId);
     if (recall === null) return null;
     const neighbours = await ctx.db
       .query("recallPages")
       .withIndex("by_source_and_publishedAt", (q) => q.eq("source", page.source))
       .order("desc")
-      .take(7);
+      .take(10);
     return {
       slug: page.slug,
       updatedAt: page.updatedAt,
       recall,
-      related: neighbours.filter((n) => n._id !== page._id).slice(0, 6),
+      related: kept(neighbours).filter((n) => n._id !== page._id).slice(0, 6),
+      sharesTitle: page.sharesTitle === true,
     };
   },
 });
@@ -318,15 +517,17 @@ export const latest = internalQuery({
   handler: async (ctx, args) => {
     const limit = Math.min(Math.max(1, Math.floor(args.limit)), 60);
     const source = args.source;
+    // A few extra, so that copies dropped by hydrate do not shorten the list.
+    const read = limit + 8;
     const rows =
       source !== undefined
         ? await ctx.db
             .query("recallPages")
             .withIndex("by_source_and_publishedAt", (q) => q.eq("source", source))
             .order("desc")
-            .take(limit)
-        : await ctx.db.query("recallPages").withIndex("by_publishedAt").order("desc").take(limit);
-    return await hydrate(ctx, rows);
+            .take(read)
+        : await ctx.db.query("recallPages").withIndex("by_publishedAt").order("desc").take(read);
+    return (await hydrate(ctx, rows)).slice(0, limit);
   },
 });
 
@@ -363,11 +564,13 @@ export const month = internalQuery({
   args: { start: v.number(), end: v.number() },
   returns: v.array(pageRow),
   handler: async (ctx, args) =>
-    await ctx.db
-      .query("recallPages")
-      .withIndex("by_publishedAt", (q) => q.gte("publishedAt", args.start).lt("publishedAt", args.end))
-      .order("desc")
-      .take(1500),
+    kept(
+      await ctx.db
+        .query("recallPages")
+        .withIndex("by_publishedAt", (q) => q.gte("publishedAt", args.start).lt("publishedAt", args.end))
+        .order("desc")
+        .take(1500),
+    ),
 });
 
 /** Slugs + lastmod for one sitemap file, in pages the action stitches. */
@@ -383,7 +586,7 @@ export const sitemapRange = internalQuery({
       .withIndex("by_publishedAt", (q) => q.gte("publishedAt", args.start).lt("publishedAt", args.end))
       .paginate(args.paginationOpts);
     return {
-      rows: result.page.map((r) => ({ slug: r.slug, updatedAt: r.updatedAt })),
+      rows: kept(result.page).map((r) => ({ slug: r.slug, updatedAt: r.updatedAt })),
       nextCursor: result.isDone ? null : result.continueCursor,
     };
   },
@@ -484,7 +687,7 @@ export const search = internalQuery({
         .query("recallPages")
         .withIndex("by_recallId", (q) => q.eq("recallId", recall._id))
         .unique();
-      if (page !== null) out.push({ slug: page.slug, recall });
+      if (page !== null && page.twinOf === undefined) out.push({ slug: page.slug, recall });
     }
     return out;
   },

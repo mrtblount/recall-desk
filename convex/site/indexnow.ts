@@ -52,7 +52,8 @@ export const slugPage = internalQuery({
       .order("desc")
       .paginate({ numItems: 2000, cursor: args.cursor });
     return {
-      slugs: page.page.map((r) => r.slug),
+      // A second copy of a notice has no page of its own (see twinOf).
+      slugs: page.page.filter((r) => r.twinOf === undefined).map((r) => r.slug),
       nextCursor: page.isDone ? null : page.continueCursor,
     };
   },

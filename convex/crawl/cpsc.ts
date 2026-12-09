@@ -1,8 +1,10 @@
+import { paginationOptsValidator } from "convex/server";
 import { v, type Infer } from "convex/values";
 import { internal } from "../_generated/api";
-import { internalAction, type ActionCtx } from "../_generated/server";
-import type { Id } from "../_generated/dataModel";
+import { internalAction, internalQuery, type ActionCtx } from "../_generated/server";
+import type { Doc, Id } from "../_generated/dataModel";
 import { crawlInput } from "../recalls";
+import schema from "../schema";
 
 export type CrawlDoc = Infer<typeof crawlInput>;
 
@@ -51,19 +53,146 @@ export async function sha256Hex(text: string): Promise<string> {
  * live: RecallID 10976, 2026-09-10). Their URL slug IS the title, so derive
  * it from the slug rather than showing a raw URL — faithful, not invented. */
 export function titleFromUrlSlug(url: string): string {
-  const slug = url.split("?")[0].split("/").filter(Boolean).pop() ?? "";
-  return decodeURIComponent(slug)
-    .replace(/[-_]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+  return slugTokens(url).join(" ");
+}
+
+/** The words of the last path segment of a notice address, as written. A
+ * trailing "-0" or "-1" is CPSC's way of keeping two addresses apart, not
+ * part of the headline. */
+function slugTokens(url: string): string[] {
+  const last = url.split(/[?#]/)[0].split("/").filter(Boolean).pop() ?? "";
+  let decoded = last;
+  try {
+    decoded = decodeURIComponent(last);
+  } catch {
+    // A malformed escape: compare the raw text instead of failing the crawl.
+  }
+  return decoded
+    .replace(/-\d$/, "")
+    .split(/[-_\s]+/)
+    .filter((w) => w !== "");
+}
+
+/** Lowercase ASCII words, for comparing two spellings of one headline:
+ * "Children's" and "Childrens", "KÜHL" and "KUHL", "&" and "and". */
+function plainWords(text: string): string[] {
+  return text
+    .normalize("NFKD")
+    .replace(/[̀-ͯ]/g, "")
+    .toLowerCase()
+    .replace(/&/g, " and ")
+    .replace(/['’`]/g, "")
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w !== "");
+}
+
+/** Headline words that say nothing about which product a notice is for. */
+const HEADLINE_BOILERPLATE = new Set([
+  "recall", "recalls", "recalled", "recalling", "announce", "announces", "announced", "cpsc",
+  "expands", "expanded", "voluntary", "risk", "serious", "injury", "injuries", "death", "hazard",
+  "hazards", "sold", "exclusively", "mandatory", "standard", "standards", "violate", "violates",
+  "from", "with", "products", "product", "imported", "online", "stores",
+]);
+
+type Placed = { word: string; token: number };
+
+function place(tokens: string[]): Placed[] {
+  const out: Placed[] = [];
+  tokens.forEach((token, i) => {
+    for (const word of plainWords(token)) out.push({ word, token: i });
+  });
+  return out;
+}
+
+/**
+ * CPSC's data service sometimes carries the wrong product in `Title`: the
+ * record was started from the one before it and only the end of the headline
+ * was rewritten (verified 2026-12-09: RecallID 10818, a pajamas recall, was
+ * titled "Arctic Zone Titan Pro Coolers Recalled Due to … Burn Hazard", and
+ * 10830, a baby lounger recall, "Joolz Recalls Aer2 Car Seat Adapters …").
+ * Publishing that would say a named product has a hazard it does not have.
+ *
+ * The notice's own address is built from the real headline, so the two are
+ * compared word by word from the end. The opening words are taken from the
+ * address only when the record's own product, company and description text
+ * back the address and none of them back the title. Everything else (the
+ * usual "&", "U.S.", typo and trademark differences) is left exactly as the
+ * agency wrote it. Nothing is invented: every word comes from the agency.
+ */
+export function reconcileTitle(title: string, url: string, evidence: string): string {
+  if (!/cpsc\.gov\/recalls\/\d{4}\//i.test(url)) return title;
+  const slug = slugTokens(url);
+  const titleTokens = title.split(/\s+/).filter((t) => t !== "");
+  if (slug.length < 3 || titleTokens.length < 3) return title;
+  const fromTitle = place(titleTokens);
+  const fromSlug = place(slug);
+  let shared = 0;
+  while (
+    shared < fromTitle.length &&
+    shared < fromSlug.length &&
+    fromTitle[fromTitle.length - 1 - shared].word === fromSlug[fromSlug.length - 1 - shared].word
+  ) {
+    shared++;
+  }
+  // Never split one written token ("Tip-Over") between the two halves.
+  const splits = (list: Placed[]) =>
+    shared > 0 && shared < list.length && list[list.length - shared].token === list[list.length - shared - 1].token;
+  while (splits(fromTitle) || splits(fromSlug)) shared--;
+  const titleLead = fromTitle.slice(0, fromTitle.length - shared);
+  const slugLead = fromSlug.slice(0, fromSlug.length - shared);
+  if (titleLead.length === 0 || slugLead.length === 0) return title;
+
+  const known = new Set(plainWords(evidence));
+  const telling = (list: Placed[]) =>
+    list.map((p) => p.word).filter((w) => w.length >= 4 && !HEADLINE_BOILERPLATE.has(w));
+  const titleWords = telling(titleLead);
+  const slugWords = telling(slugLead);
+  const backed = (list: string[]) => list.filter((w) => known.has(w)).length;
+  if (titleWords.length < 2 || backed(titleWords) > 0 || backed(slugWords) < 2) return title;
+
+  // An address has no apostrophes. Where the agency's own text spells one of
+  // its words with one ("Children's"), use that spelling.
+  const possessives = new Map<string, string>();
+  for (const token of [...titleTokens, ...evidence.split(/\s+/)]) {
+    const bare = token.replace(/^[^A-Za-z]+|[^A-Za-z]+$/g, "");
+    if (!/^[A-Za-z]+['’][A-Za-z]+$/.test(bare)) continue;
+    const key = plainWords(bare).join("");
+    if (!possessives.has(key)) possessives.set(key, bare.replace("’", "'"));
+  }
+  const leadEnd = shared > 0 ? fromSlug[fromSlug.length - shared].token : slug.length;
+  const lead = slug.slice(0, leadEnd).map((token) => {
+    const spelled = possessives.get(plainWords(token).join(""));
+    if (spelled === undefined) return token;
+    return /^[A-Z]/.test(token) ? spelled[0].toUpperCase() + spelled.slice(1) : spelled;
+  });
+  const rest = shared > 0 ? titleTokens.slice(fromTitle[fromTitle.length - shared].token) : [];
+  return [...lead, ...rest].join(" ");
+}
+
+/** CPSC's public recall number as its notices print it: the service sends
+ * "26554" for recall 26-554. Anything in another shape is kept as sent. */
+export function cpscRecallNumber(raw: unknown): string | undefined {
+  const text = asString(raw).trim();
+  if (text === "") return undefined;
+  const digits = /^(\d{2})-?(\d{3})$/.exec(text);
+  return digits !== null ? `${digits[1]}-${digits[2]}` : cap(text, 40);
+}
+
+/** The service reports its own failures as a record: HTTP 200, RecallID 0 and
+ * the message in Title (seen 2026-12-09: "Error retrieving Recalls: The
+ * underlying provider failed on Open."). */
+function serviceError(rec: unknown): string | null {
+  if (typeof rec !== "object" || rec === null) return null;
+  const r = rec as Record<string, unknown>;
+  return r.RecallID === 0 && /^error\b/i.test(asString(r.Title)) ? cap(asString(r.Title), 200) : null;
 }
 
 function mapRecall(rec: Record<string, unknown>): Omit<CrawlDoc, "contentHash"> | null {
   const recallId = rec.RecallID;
   const rawTitle = cap(asString(rec.Title), 500);
   const url = asString(rec.URL);
-  const title = /^https?:\/\//i.test(rawTitle) ? titleFromUrlSlug(rawTitle || url) : rawTitle;
-  if (typeof recallId !== "number" || title === "" || url === "") return null;
+  const stated = /^https?:\/\//i.test(rawTitle) ? titleFromUrlSlug(rawTitle || url) : rawTitle;
+  if (typeof recallId !== "number" || recallId <= 0 || stated === "" || url === "") return null;
 
   // Dates arrive as "2026-09-03T00:00:00" with no zone — pin to UTC.
   const dateStr = asString(rec.RecallDate) || asString(rec.LastPublishDate);
@@ -111,12 +240,19 @@ function mapRecall(rec: Record<string, unknown>): Omit<CrawlDoc, "contentHash"> 
       ? (images[0] as Record<string, unknown>)
       : undefined;
 
+  const description = cap(asString(rec.Description), 4000);
+  const title = reconcileTitle(
+    stated,
+    url,
+    [productNames.join(" "), brandNames.join(" "), description, asString(rec.ConsumerContact)].join(" "),
+  );
+
   return {
     source: "cpsc" as const,
     sourceId: String(recallId),
     url,
     title,
-    description: cap(asString(rec.Description), 4000),
+    description,
     brandNames,
     productDesc: cap(productNames.join("; "), 1500),
     upcs,
@@ -129,7 +265,23 @@ function mapRecall(rec: Record<string, unknown>): Omit<CrawlDoc, "contentHash"> 
     imageCaption: firstImage ? cap(asString(firstImage.Caption), 300) || undefined : undefined,
     unitsText,
     publishedAt,
+    // Last on purpose, and left out of the content hash by the caller: see
+    // hashed() below.
+    recallNumber: cpscRecallNumber(rec.RecallNumber),
   };
+}
+
+/**
+ * A mapped record with its content hash. The hash covers what it always
+ * covered, in the same key order, and not `recallNumber`: a row stored before
+ * that number was read must not look like a changed notice (which would
+ * re-run its detail scrape and its match sweep). The upsert stores the number
+ * on unchanged rows by itself.
+ */
+export async function hashed(mapped: Omit<CrawlDoc, "contentHash">): Promise<CrawlDoc> {
+  const { recallNumber, ...content } = mapped;
+  const contentHash = await sha256Hex(JSON.stringify(content));
+  return recallNumber === undefined ? { ...content, contentHash } : { ...content, contentHash, recallNumber };
 }
 
 /**
@@ -153,6 +305,12 @@ export async function fetchAndMapCpsc(
   if (!Array.isArray(json)) {
     throw new Error("CPSC API: expected a JSON array");
   }
+  // A failed lookup must fail the run, so the feed is retried and is not
+  // recorded as checked.
+  const failure = json.map(serviceError).find((message) => message !== null);
+  if (failure !== undefined && failure !== null) {
+    throw new Error(`CPSC API reported a failure: ${failure}`);
+  }
   const docs: CrawlDoc[] = [];
   let skipped = 0;
   for (const raw of json) {
@@ -166,7 +324,7 @@ export async function fetchAndMapCpsc(
       continue;
     }
     // Key order is fixed by the mapper's literal, so stringify is stable.
-    docs.push({ ...mapped, contentHash: await sha256Hex(JSON.stringify(mapped)) });
+    docs.push(await hashed(mapped));
   }
   return { fetched: json.length, skipped, docs };
 }
@@ -234,5 +392,199 @@ export const seedFromApi = internalAction({
       updated: totals.updated,
       unchanged: totals.unchanged,
     };
+  },
+});
+
+// ---- Maintenance: bring rows stored under older rules up to date -----------
+
+/** What the service sent for a stored row, in the mapper's own key order, so
+ * hashing it gives the hash a fresh crawl of the same record would give.
+ * remedyUrl is our own enrichment and was never part of that. */
+function storedContent(row: Doc<"recalls">): Omit<CrawlDoc, "contentHash"> {
+  return {
+    source: row.source,
+    sourceId: row.sourceId,
+    url: row.url,
+    title: row.title,
+    description: row.description,
+    brandNames: row.brandNames,
+    productDesc: row.productDesc,
+    upcs: row.upcs,
+    hazard: row.hazard,
+    remedySummary: row.remedySummary,
+    remedyOptions: row.remedyOptions,
+    remedyUrl: undefined,
+    consumerContact: row.consumerContact,
+    imageUrl: row.imageUrl,
+    imageCaption: row.imageCaption,
+    unitsText: row.unitsText,
+    publishedAt: row.publishedAt,
+    recallNumber: row.recallNumber,
+  };
+}
+
+/** One page of stored CPSC rows: the ones whose headline reconcileTitle
+ * would correct, and the ones with no public recall number yet. */
+export const storedRowsToRepair = internalQuery({
+  args: { paginationOpts: paginationOptsValidator },
+  returns: v.object({
+    checked: v.number(),
+    wrongTitles: v.array(v.object({ row: schema.doc("recalls"), title: v.string() })),
+    missingNumbers: v.array(v.string()),
+    nextCursor: v.union(v.string(), v.null()),
+  }),
+  handler: async (ctx, args) => {
+    const page = await ctx.db
+      .query("recalls")
+      .withIndex("by_source_and_publishedAt", (q) => q.eq("source", "cpsc"))
+      .paginate(args.paginationOpts);
+    const wrongTitles: Array<{ row: Doc<"recalls">; title: string }> = [];
+    const missingNumbers: string[] = [];
+    for (const row of page.page) {
+      const title = reconcileTitle(
+        row.title,
+        row.url,
+        [row.productDesc, row.brandNames.join(" "), row.description, row.consumerContact ?? ""].join(" "),
+      );
+      if (title !== row.title) wrongTitles.push({ row, title });
+      if (row.recallNumber === undefined) missingNumbers.push(row.sourceId);
+    }
+    return {
+      checked: page.page.length,
+      wrongTitles,
+      missingNumbers,
+      nextCursor: page.isDone ? null : page.continueCursor,
+    };
+  },
+});
+
+/**
+ * Correct stored CPSC headlines that name the wrong product (see
+ * reconcileTitle). Needs no network: every word comes from the stored row.
+ * Each correction goes through the normal upsert, so the superseded version
+ * is archived, the public page follows, and matching is swept again. With
+ * apply false it only reports. Idempotent.
+ */
+export const reconcileStoredTitles = internalAction({
+  args: { apply: v.boolean() },
+  returns: v.object({
+    checked: v.number(),
+    applied: v.number(),
+    fixes: v.array(
+      v.object({ sourceId: v.string(), from: v.string(), to: v.string(), hashReproduced: v.boolean() }),
+    ),
+  }),
+  handler: async (ctx, args) => {
+    let cursor: string | null = null;
+    let checked = 0;
+    let applied = 0;
+    const fixes: Array<{ sourceId: string; from: string; to: string; hashReproduced: boolean }> = [];
+    for (let pages = 0; pages < 200; pages++) {
+      const page: {
+        checked: number;
+        wrongTitles: Array<{ row: Doc<"recalls">; title: string }>;
+        nextCursor: string | null;
+      } = await ctx.runQuery(internal.crawl.cpsc.storedRowsToRepair, {
+        paginationOpts: { numItems: 100, cursor },
+      });
+      checked += page.checked;
+      for (const { row, title } of page.wrongTitles) {
+        const content = storedContent(row);
+        // Proof that storedContent rebuilds what was hashed at crawl time: if
+        // it does, the hash written below is the one the next crawl computes.
+        const hashReproduced = (await hashed(content)).contentHash === row.contentHash;
+        fixes.push({ sourceId: row.sourceId, from: row.title, to: title, hashReproduced });
+        if (!args.apply) continue;
+        const totals = await upsertInBatches(ctx, [await hashed({ ...content, title })], 0, 5);
+        applied += totals.updated;
+      }
+      if (page.nextCursor === null) break;
+      cursor = page.nextCursor;
+    }
+    console.log(`CPSC headline check: checked=${checked} wrong=${fixes.length} applied=${applied}`);
+    return { checked, applied, fixes };
+  },
+});
+
+const BACKFILL_FETCHES_PER_RUN = 120;
+const BACKFILL_RETRY_MS = 30 * 60 * 1000;
+const BACKFILL_MAX_ATTEMPTS = 96;
+
+/**
+ * Read the public recall number (and anything else the mapper now reads) for
+ * stored CPSC rows that predate it, one record at a time by RecallID. Goes
+ * through the normal upsert: an unchanged notice only gains its number. When
+ * the service is failing, the run stops where it is and tries again later
+ * (every 30 minutes, for two days), so it finishes by itself after an outage.
+ */
+export const backfillRecallNumbers = internalAction({
+  args: { cursor: v.optional(v.union(v.string(), v.null())), attempt: v.optional(v.number()) },
+  returns: v.object({
+    fetched: v.number(),
+    numbered: v.number(),
+    notFound: v.number(),
+    done: v.boolean(),
+    waitingOnService: v.boolean(),
+  }),
+  handler: async (ctx, args) => {
+    let cursor: string | null = args.cursor ?? null;
+    const attempt = args.attempt ?? 0;
+    let fetched = 0;
+    let numbered = 0;
+    let notFound = 0;
+    for (;;) {
+      const page: { missingNumbers: string[]; nextCursor: string | null } = await ctx.runQuery(
+        internal.crawl.cpsc.storedRowsToRepair,
+        { paginationOpts: { numItems: 40, cursor } },
+      );
+      const docs: CrawlDoc[] = [];
+      try {
+        for (const sourceId of page.missingNumbers) {
+          const res = await fetch(`${API_BASE}&RecallID=${encodeURIComponent(sourceId)}`);
+          if (!res.ok) throw new Error(`CPSC API returned ${res.status}`);
+          const json: unknown = await res.json();
+          if (!Array.isArray(json)) throw new Error("CPSC API: expected a JSON array");
+          const failure = json.map(serviceError).find((message) => message !== null);
+          if (failure !== undefined && failure !== null) throw new Error(failure);
+          fetched++;
+          const record = json.find(
+            (raw) =>
+              typeof raw === "object" && raw !== null && String((raw as Record<string, unknown>).RecallID) === sourceId,
+          );
+          const mapped = record === undefined ? null : mapRecall(record as Record<string, unknown>);
+          if (mapped === null) {
+            notFound++;
+            continue;
+          }
+          if (mapped.recallNumber !== undefined) numbered++;
+          docs.push(await hashed(mapped));
+        }
+      } catch (error) {
+        // Keep what was read, then come back to this same page later.
+        if (docs.length > 0) await upsertInBatches(ctx, docs, 0, 5);
+        const retry = attempt < BACKFILL_MAX_ATTEMPTS;
+        if (retry) {
+          await ctx.scheduler.runAfter(BACKFILL_RETRY_MS, internal.crawl.cpsc.backfillRecallNumbers, {
+            cursor,
+            attempt: attempt + 1,
+          });
+        }
+        console.warn(
+          `CPSC recall-number backfill paused (${String(error)}); ${retry ? "retrying in 30 minutes" : "giving up"}`,
+        );
+        return { fetched, numbered, notFound, done: false, waitingOnService: true };
+      }
+      if (docs.length > 0) await upsertInBatches(ctx, docs, 0, 5);
+      if (page.nextCursor === null) {
+        console.log(`CPSC recall-number backfill done: fetched=${fetched} numbered=${numbered} notFound=${notFound}`);
+        return { fetched, numbered, notFound, done: true, waitingOnService: false };
+      }
+      cursor = page.nextCursor;
+      if (fetched >= BACKFILL_FETCHES_PER_RUN) {
+        // Stay well inside one action's time limit: hand the rest to a new run.
+        await ctx.scheduler.runAfter(0, internal.crawl.cpsc.backfillRecallNumbers, { cursor, attempt });
+        return { fetched, numbered, notFound, done: false, waitingOnService: false };
+      }
+    }
   },
 });

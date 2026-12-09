@@ -174,7 +174,16 @@ export const upsertBatchFromCrawl = internalMutation({
         await enqueueMatchSweep(id, statusOverride ?? "active");
         inserted++;
       } else if (existing.contentHash === doc.contentHash) {
-        if (now - existing.lastSeenAt > LAST_SEEN_REFRESH_MS) {
+        // The public recall number is outside the hash, so a row stored
+        // before it was read gains it here without counting as a changed
+        // notice. Its page did change, so the page's lastmod moves.
+        const gainsNumber = doc.recallNumber !== undefined && doc.recallNumber !== existing.recallNumber;
+        if (gainsNumber) {
+          await ctx.db.patch("recalls", existing._id, { recallNumber: doc.recallNumber, lastSeenAt: now });
+          touchedSlugs.push(
+            await ensureRecallPage(ctx, existing._id, { ...existing, recallNumber: doc.recallNumber }, existing.status, now),
+          );
+        } else if (now - existing.lastSeenAt > LAST_SEEN_REFRESH_MS) {
           await ctx.db.patch("recalls", existing._id, { lastSeenAt: now });
         }
         unchanged++;
@@ -216,6 +225,7 @@ export const upsertBatchFromCrawl = internalMutation({
           // API field — preserve it through content replaces; the re-enqueued
           // detail scrape refreshes it if the notice changed.
           remedyUrl: doc.remedyUrl ?? existing.remedyUrl,
+          recallNumber: doc.recallNumber ?? existing.recallNumber,
           detailScrapedAt: existing.detailScrapedAt,
           lastSeenAt: now,
           status: nextStatus,

@@ -1,9 +1,11 @@
 /// <reference types="vite/client" />
+import workpool from "@convex-dev/workpool/test";
 import { convexTest } from "convex-test";
 import { afterEach, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
+import { hashed } from "./crawl/cpsc";
 import schema from "./schema";
-import { homeMarkdown, llmsTxt, recallLine } from "./site/api";
+import { homeMarkdown, llmsTxt, recallJson, recallLine } from "./site/api";
 import { recallMarkdown, recallPage } from "./site/pages";
 
 // convex-test resolves function modules relative to the convex/ directory,
@@ -329,3 +331,228 @@ test("a corrected address keeps its old one as a redirect target, and correcting
   expect((await t.query(internal.site.data.slugDrift, { cursor: null })).drifted).toHaveLength(0);
   expect(await t.run(async (ctx) => (await ctx.db.query("recallSlugAliases").collect()).length)).toBe(1);
 });
+
+// ---- one notice, one page ---------------------------------------------------
+
+const SITE = { origin: "https://www.recalldesk.store", indexable: true };
+const titleTag = (html: string) => /<title>([^<]*)<\/title>/.exec(html)?.[1] ?? "";
+
+test("a second record for the same notice is not a second page, whichever arrives first", async () => {
+  const t = convexTest(schema, modules);
+  const day = Date.UTC(2026, 8, 17);
+  const headline = "Char-Broil Recalls Bistro Pro Electric Grills Due to Risk of Electric Shock";
+  // Real pair (CPSC records 10986 and 10989): the same notice address, once
+  // without "www.", and the second record has no hazard text.
+  const full = doc({
+    sourceId: "10986", title: headline, publishedAt: day, contentHash: "full",
+    url: "https://cpsc.gov/Recalls/2026/Char-Broil-Recalls-Bistro-Pro-Electric-Grills-Due-to-Risk-of-Electric-Shock",
+  });
+  const bare = doc({
+    sourceId: "10989", title: headline, publishedAt: day, contentHash: "bare", hazard: "",
+    url: "https://www.cpsc.gov/Recalls/2026/Char-Broil-Recalls-Bistro-Pro-Electric-Grills-Due-to-Risk-of-Electric-Shock",
+  });
+  // A different notice on the same day stays a page of its own.
+  const other = doc({ sourceId: "10987", publishedAt: day, contentHash: "other", url: "https://www.cpsc.gov/Recalls/2026/Another-Notice" });
+
+  // The bare copy arrives first and is, for the moment, the only record.
+  await t.mutation(internal.recalls.upsertBatchFromCrawl, { docs: [bare] });
+  expect(await t.query(internal.site.data.latest, { limit: 10 })).toHaveLength(1);
+  await t.mutation(internal.recalls.upsertBatchFromCrawl, { docs: [full, other] });
+
+  const fullSlug = "char-broil-recalls-bistro-pro-electric-grills-cpsc-10986";
+  const bareSlug = "char-broil-recalls-bistro-pro-electric-grills-cpsc-10989";
+  const rows = await pages(t);
+  expect(rows).toHaveLength(3);
+  const fullRow = rows.find((r) => r.slug === fullSlug)!;
+  const bareRow = rows.find((r) => r.slug === bareSlug)!;
+  expect(fullRow.twinOf).toBeUndefined();
+  expect(bareRow.twinOf).toBe(fullRow.recallId);
+
+  // Every list has the notice once.
+  const slugs = (items: Array<{ slug: string }>) => items.map((i) => i.slug).sort();
+  const expected = [fullSlug, "acme-recalls-example-strollers-cpsc-10987"].sort();
+  expect(slugs(await t.query(internal.site.data.latest, { limit: 10 }))).toEqual(expected);
+  expect(slugs(await t.query(internal.site.data.latest, { source: "cpsc", limit: 10 }))).toEqual(expected);
+  expect(slugs(await t.query(internal.site.data.month, { start: Date.UTC(2026, 8, 1), end: Date.UTC(2026, 9, 1) }))).toEqual(expected);
+  expect(
+    slugs((await t.query(internal.site.data.listPage, { paginationOpts: { numItems: 10, cursor: null } })).items),
+  ).toEqual(expected);
+  expect(
+    slugs(
+      (
+        await t.query(internal.site.data.sitemapRange, {
+          start: Date.UTC(2026, 0, 1), end: Date.UTC(2027, 0, 1), paginationOpts: { numItems: 100, cursor: null },
+        })
+      ).rows,
+    ),
+  ).toEqual(expected);
+  expect(slugs((await t.query(api.board.recent, { paginationOpts: { numItems: 10, cursor: null } })).page)).toEqual(expected);
+  expect((await t.query(internal.site.indexnow.slugPage, { cursor: null })).slugs.sort()).toEqual(expected);
+
+  // The copy's address is not a page; it leads to the page that is kept.
+  expect(await t.query(internal.site.data.pageBySlug, { slug: bareSlug })).toBeNull();
+  expect(await t.query(internal.site.data.currentSlugFor, { slug: bareSlug })).toBe(fullSlug);
+  expect(await t.query(internal.site.data.currentSlugFor, { slug: fullSlug })).toBeNull();
+  const kept = await t.query(internal.site.data.pageBySlug, { slug: fullSlug });
+  expect(kept!.recall.sourceId).toBe("10986");
+  // The other notice is not listed as "related" twice either, and the copy never is.
+  expect(kept!.related.map((r) => r.slug)).toEqual(["acme-recalls-example-strollers-cpsc-10987"]);
+  // Neither page had its title changed on account of the copy.
+  expect(kept!.sharesTitle).toBe(false);
+
+  // Settling again changes nothing.
+  const before = await pages(t);
+  await t.action(internal.site.data.settlePageRows, {});
+  expect(await pages(t)).toEqual(before);
+});
+
+test("two notices that would get the same title end with their own numbers, until one of them changes", async () => {
+  const t = convexTest(schema, modules);
+  const texas = (sourceId: string, overrides: Record<string, unknown> = {}) =>
+    doc({
+      source: "fsis", sourceId, contentHash: `h-${sourceId}`, publishedAt: Date.UTC(2014, 11, 27),
+      url: `https://www.fsis.usda.gov/recalls-alerts/texas-firm-${sourceId}`,
+      title: "Texas Firm Recalls Pork Products Due To Misbranding and Undeclared Allergens",
+      hazard: "Misbranding, Unreported Allergens (High - Class I)", ...overrides,
+    });
+  await t.mutation(internal.recalls.upsertBatchFromCrawl, { docs: [texas("089-2014")] });
+  const slugA = "texas-firm-recalls-pork-products-fsis-089-2014";
+  const slugB = "texas-firm-recalls-pork-products-fsis-090-2014";
+  const page = async (slug: string) => (await t.query(internal.site.data.pageBySlug, { slug }))!;
+  // Alone, it is dated.
+  expect(titleTag(recallPage(SITE, await page(slugA)))).toBe("Texas Firm Recalls Pork Products (Dec 2014) | Recall Desk");
+
+  await t.mutation(internal.recalls.upsertBatchFromCrawl, { docs: [texas("090-2014")] });
+  expect(titleTag(recallPage(SITE, await page(slugA)))).toBe("Texas Firm Recalls Pork Products (FSIS 089-2014) | Recall Desk");
+  expect(titleTag(recallPage(SITE, await page(slugB)))).toBe("Texas Firm Recalls Pork Products (FSIS 090-2014) | Recall Desk");
+
+  // The agency rewrites the second headline: the first has the title to itself again.
+  await t.mutation(internal.recalls.upsertBatchFromCrawl, {
+    docs: [texas("090-2014", { title: "Texas Firm Recalls Beef Products Due To Misbranding", contentHash: "h-new" })],
+  });
+  expect(titleTag(recallPage(SITE, await page(slugA)))).toBe("Texas Firm Recalls Pork Products (Dec 2014) | Recall Desk");
+  expect(titleTag(recallPage(SITE, await page(slugB)))).toBe("Texas Firm Recalls Beef Products (Dec 2014) | Recall Desk");
+});
+
+test("rows stamped before these rules existed are settled by the maintenance pass", async () => {
+  const t = convexTest(schema, modules);
+  await t.mutation(internal.recalls.upsertBatchFromCrawl, {
+    docs: ["089-2014", "090-2014"].map((sourceId) =>
+      doc({
+        source: "fsis", sourceId, contentHash: sourceId, publishedAt: Date.UTC(2014, 11, 27),
+        url: `https://www.fsis.usda.gov/recalls-alerts/${sourceId}`,
+        title: "Texas Firm Recalls Pork Products Due To Misbranding and Undeclared Allergens",
+      }),
+    ),
+  });
+  // Put the rows back the way an older deployment left them.
+  await t.run(async (ctx) => {
+    for (const row of await ctx.db.query("recallPages").collect()) {
+      await ctx.db.patch("recallPages", row._id, { titleKey: undefined, sharesTitle: undefined });
+    }
+  });
+  expect((await pages(t)).every((r) => r.sharesTitle === undefined)).toBe(true);
+  expect(await t.action(internal.site.data.settlePageRows, {})).toEqual({ checked: 2, twins: 0, sharing: 2 });
+  expect((await pages(t)).every((r) => r.sharesTitle === true)).toBe(true);
+});
+
+test("a CPSC page shows the printed recall number once it is read, and never the record id as one", async () => {
+  const t = convexTest(schema, modules);
+  await t.mutation(internal.recalls.upsertBatchFromCrawl, { docs: [doc()] });
+  const slug = "acme-recalls-example-strollers-cpsc-10949";
+  let page = (await t.query(internal.site.data.pageBySlug, { slug }))!;
+  let html = recallPage(SITE, page);
+  expect(html).not.toContain("Recall number");
+  expect(html).toContain("CPSC record 10949, November 3, 2026.");
+  expect(recallJson(SITE, page)).toMatchObject({ recall_number: null, source_record_id: "10949" });
+  expect(recallMarkdown(SITE, slug, page.recall)).not.toContain("Recall number");
+  const firstUpdatedAt = page.updatedAt;
+
+  // The same notice again, now with its number: not a content change, but
+  // the page did change.
+  vi.useFakeTimers();
+  vi.setSystemTime(Date.now() + 60_000);
+  const result = await t.mutation(internal.recalls.upsertBatchFromCrawl, { docs: [doc({ recallNumber: "26-701" })] });
+  vi.useRealTimers();
+  expect(result).toMatchObject({ inserted: 0, updated: 0, unchanged: 1 });
+  expect(await t.run(async (ctx) => (await ctx.db.query("recallRevisions").collect()).length)).toBe(0);
+  page = (await t.query(internal.site.data.pageBySlug, { slug }))!;
+  expect(page.recall.recallNumber).toBe("26-701");
+  expect(page.updatedAt).toBeGreaterThan(firstUpdatedAt);
+  html = recallPage(SITE, page);
+  expect(html).toContain("<dt>Recall number</dt><dd>26-701</dd>");
+  expect(html).toContain("CPSC recall 26-701, November 3, 2026.");
+  expect(html).not.toContain("record 10949");
+  expect(recallJson(SITE, page)).toMatchObject({ recall_number: "26-701", source_record_id: "10949" });
+  expect(recallMarkdown(SITE, slug, page.recall)).toContain("- Recall number: 26-701");
+  expect(recallLine(SITE, page)).toContain("(CPSC 26-701, 2026-11-03, active)");
+
+  // A later content change that arrives without the number keeps it.
+  await t.mutation(internal.recalls.upsertBatchFromCrawl, {
+    docs: [doc({ hazard: "The stroller can collapse.", contentHash: "hash-c" })],
+  });
+  expect((await t.query(internal.site.data.pageBySlug, { slug }))!.recall.recallNumber).toBe("26-701");
+});
+
+test("a stored headline that names the wrong product is corrected, archived, and its address follows", async () => {
+  const t = convexTest(schema, modules);
+  workpool.register(t, "llmPool");
+  // Real record 10818 as the data service sent it.
+  const content = {
+    source: "cpsc" as const,
+    sourceId: "10818",
+    url: "https://www.cpsc.gov/Recalls/2026/The-Black-Sheep-Fam-Recalls-Childrens-Pajamas-Due-to-Risk-of-Serious-Injury-or-Death-from-Burn-Hazard-Violates-Mandatory-Flammability-Standards-for-Childrens-Sleepwear",
+    title:
+      "Arctic Zone Titan Pro Coolers Recalled Due to Risk of Serious Injury or Death from Burn Hazard; Violates Mandatory Flammability Standards for Children's Sleepwear",
+    description:
+      "This recall involves The Black Sheep Fam Kids' Unisex Jogger Pajama Sets and Girls' Sleepshirts. The recalled pajamas were sold in various children's sizes, colors and prints.",
+    brandNames: ["The Black Sheep Fam, of Kewaskum, Wisconsin"],
+    productDesc: "Girls' Sleepshirt and Kids' Unisex Jogger Pajama Sets",
+    upcs: [],
+    hazard: "The recalled children's pajamas violate the mandatory flammability safety standard for children's sleepwear.",
+    remedySummary: "Consumers should stop using the pajamas immediately and contact The Black Sheep Fam for a full refund.",
+    remedyOptions: ["Refund"],
+    publishedAt: Date.UTC(2026, 5, 11),
+  };
+  const fine = doc({ sourceId: "10817", contentHash: "fine", publishedAt: Date.UTC(2026, 5, 11) });
+  await t.mutation(internal.recalls.upsertBatchFromCrawl, { docs: [await hashed(content), fine] });
+  // Stored with the enrichment a detail scrape adds, which must survive.
+  await t.run(async (ctx) => {
+    const row = (await ctx.db.query("recalls").collect()).find((r) => r.sourceId === "10818")!;
+    await ctx.db.patch("recalls", row._id, { remedyUrl: "https://theblacksheepfam.com/pages/recall", detailScrapedAt: 5 });
+  });
+  const wrongSlug = "arctic-zone-titan-pro-coolers-recalled-cpsc-10818";
+  expect(await t.query(internal.site.data.pageBySlug, { slug: wrongSlug })).not.toBeNull();
+
+  const corrected =
+    "The Black Sheep Fam Recalls Children's Pajamas Due to Risk of Serious Injury or Death from Burn Hazard; Violates Mandatory Flammability Standards for Children's Sleepwear";
+  // Reporting only: nothing is written.
+  const report = await t.action(internal.crawl.cpsc.reconcileStoredTitles, { apply: false });
+  expect(report).toMatchObject({ checked: 2, applied: 0 });
+  expect(report.fixes).toEqual([{ sourceId: "10818", from: content.title, to: corrected, hashReproduced: true }]);
+  expect((await t.query(internal.site.data.pageBySlug, { slug: wrongSlug }))!.recall.title).toBe(content.title);
+
+  expect(await t.action(internal.crawl.cpsc.reconcileStoredTitles, { apply: true })).toMatchObject({ applied: 1 });
+  const stored = await t.run(async (ctx) => (await ctx.db.query("recalls").collect()).find((r) => r.sourceId === "10818")!);
+  expect(stored.title).toBe(corrected);
+  expect(stored).toMatchObject({ remedyUrl: "https://theblacksheepfam.com/pages/recall", detailScrapedAt: 5, status: "active" });
+  // The hash is the one a fresh crawl of the corrected record computes.
+  expect(stored.contentHash).toBe((await hashed({ ...content, title: corrected })).contentHash);
+  // The superseded version is kept.
+  const revisions = await t.run(async (ctx) => await ctx.db.query("recallRevisions").collect());
+  expect(revisions).toHaveLength(1);
+  expect(revisions[0].snapshot?.title).toBe(content.title);
+  expect(revisions[0].diffSummary).toBe("Changed: title");
+
+  // Its address is corrected by the address maintenance, with the old one redirecting.
+  expect(await t.action(internal.site.data.restampDriftedSlugs, {})).toMatchObject({ restamped: 1 });
+  const rightSlug = "the-black-sheep-fam-recalls-childrens-pajamas-cpsc-10818";
+  const page = (await t.query(internal.site.data.pageBySlug, { slug: rightSlug }))!;
+  // (The apostrophe is escaped in the HTML, as all crawled text is.)
+  expect(titleTag(recallPage(SITE, page))).toBe("The Black Sheep Fam Recalls Children&#39;s Pajamas (Jun 2026)");
+  expect(await t.query(internal.site.data.currentSlugFor, { slug: wrongSlug })).toBe(rightSlug);
+
+  // Running it again finds nothing to do.
+  expect(await t.action(internal.crawl.cpsc.reconcileStoredTitles, { apply: true })).toMatchObject({ applied: 0, fixes: [] });
+});
+

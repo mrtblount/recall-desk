@@ -242,8 +242,12 @@ export function brandedTitle(core: string, siteName: string): string {
  * lot, under the same product and firm).
  */
 export function seoTitle(
-  recall: TitleFields & { sourceId: string; publishedAt: number },
+  recall: TitleFields & { sourceId: string; publishedAt: number; recallNumber?: string },
   siteName: string,
+  /** `distinct`: another notice would get this same title (the agency used
+   * one headline twice in a month), so close with the notice's own number
+   * instead of the date. Decided where page rows are kept: site/data.ts. */
+  opts: { distinct?: boolean } = {},
 ): string {
   const what = subject(recall);
   const candidates: string[] = [];
@@ -259,26 +263,41 @@ export function seoTitle(
   const published = new Date(recall.publishedAt);
   const year = published.getUTCFullYear();
   const month = `${SHORT_MONTHS[published.getUTCMonth()]} ${year}`;
-  // FSIS files an expanded recall under the original headline and number
-  // plus "EXP": say so, or the two pages would carry the same title.
-  const expanded = /exp/i.test(recall.sourceId);
-  const tails = [
-    ...(expanded ? [` (expanded ${month})`, ` (expanded ${year})`] : []),
-    ` (${month})`,
-    ` (${year})`,
-  ];
-  // The whole headline with a date when both fit. Failing that, the headline
-  // without its closing "Products" (FSIS ends most of them that way) with a
-  // date. A headline too long to show in full is cut to leave room for the
-  // date, since it is being cut either way.
-  const shorter = what.replace(/\s+Products?$/i, "");
-  for (const lead of shorter === what ? [what] : [what, shorter]) {
-    const tail = tails.find((t) => lead.length + t.length <= TITLE_MAX);
-    if (tail !== undefined) return brandedTitle(`${lead}${tail}`, siteName);
+  // FSIS files an expanded recall under the original number plus "EXP", and
+  // usually under the original headline too. Unless the headline itself says
+  // "Expands", the title has to, or it would be the original notice's title.
+  const expansion = /exp/i.test(recall.sourceId) && !/\bexpand/i.test(what);
+  let tails: string[];
+  if (opts.distinct === true) {
+    const agency = recall.source === "fsis" ? "FSIS" : SOURCE_LABEL[recall.source];
+    // "014-2015(Original)" reads better inside brackets as "014-2015 Original".
+    const number = (publicNumber(recall) ?? `record ${recall.sourceId}`).replace(/[()]+/g, " ").replace(/\s+/g, " ").trim();
+    tails = [
+      // "FSIS Alert: … (FSIS …)" would name the agency twice.
+      ...(what.includes(agency) ? [] : [` (${agency} ${number})`]),
+      ` (${number})`,
+    ];
+  } else if (expansion) {
+    tails = [` (expanded ${month})`, ` (expanded ${year})`, " (expanded)"];
+  } else {
+    tails = [` (${month})`, ` (${year})`];
   }
-  if (what.length <= TITLE_MAX) return brandedTitle(what, siteName);
-  const tail = tails[tails.length - 2];
-  return `${fitWords(what, TITLE_MAX - tail.length)}${tail}`;
+  // The most telling ending that fits, on the whole headline or, failing
+  // that, on the headline without its closing "Products" (FSIS ends most of
+  // them that way): the month says more than that word does.
+  const shorter = what.replace(/\s+Products?$/i, "");
+  const leads = shorter === what ? [what] : [what, shorter];
+  for (const tail of tails) {
+    const lead = leads.find((l) => l.length + tail.length <= TITLE_MAX);
+    if (lead !== undefined) return brandedTitle(`${lead}${tail}`, siteName);
+  }
+  // A headline that fits alone is shown whole and undated, unless its ending
+  // is what tells it from another notice.
+  const mustTell = opts.distinct === true || expansion;
+  if (!mustTell && what.length <= TITLE_MAX) return brandedTitle(what, siteName);
+  // Too long either way: cut it, leaving room for the ending.
+  const tail = mustTell ? tails[tails.length - 1] : tails[0];
+  return `${fitWords(shorter, TITLE_MAX - tail.length)}${tail}`;
 }
 
 /**
@@ -310,6 +329,34 @@ export function fitSentences(sentences: string[], max: number): string {
 const period = (text: string) => (/[.!?…]$/.test(text) ? text : `${text}.`);
 
 /**
+ * The number printed on the agency's notice, or null when it is not known.
+ * FDA and FSIS key their records by that number, so it is the sourceId.
+ * CPSC's data service keys them by an internal id instead ("10818" for
+ * recall 26-554), so a CPSC row has the printed number only once it has
+ * been read (recallNumber); the internal id is never shown as a recall
+ * number, because nobody can look a recall up by it.
+ */
+export function publicNumber(recall: { source: Source; sourceId: string; recallNumber?: string }): string | null {
+  const read = (recall.recallNumber ?? "").trim();
+  if (read !== "") return read;
+  return recall.source === "cpsc" ? null : recall.sourceId;
+}
+
+/** How a notice is cited in a sentence: "CPSC recall 26-554", "USDA-FSIS
+ * public health alert PHA-102517". A CPSC row whose number is not known yet
+ * is cited by its record id, which is at least unique to it. */
+export function citation(recall: {
+  source: Source;
+  sourceId: string;
+  recallNumber?: string;
+  hazard: string;
+}): string {
+  const number = publicNumber(recall);
+  const agency = SOURCE_LABEL[recall.source];
+  return number !== null ? `${agency} ${noticeKind(recall)} ${number}` : `${agency} record ${recall.sourceId}`;
+}
+
+/**
  * The meta description of a recall page: what it is, why it was recalled,
  * what is on offer, and the agency's own number and date. One per notice,
  * never longer than a search result shows.
@@ -317,6 +364,7 @@ const period = (text: string) => (/[.!?…]$/.test(text) ? text : `${text}.`);
 export function seoDescription(recall: {
   source: Source;
   sourceId: string;
+  recallNumber?: string;
   title: string;
   productDesc: string;
   brandNames: string[];
@@ -325,8 +373,7 @@ export function seoDescription(recall: {
   unitsText?: string;
   publishedAt: number;
 }): string {
-  const kind = noticeKind(recall);
-  const tail = `${SOURCE_LABEL[recall.source]} ${kind} ${recall.sourceId}, ${longDate(recall.publishedAt)}.`;
+  const tail = `${citation(recall)}, ${longDate(recall.publishedAt)}.`;
   const room = DESCRIPTION_MAX - tail.length - 1;
   const why = recall.hazard.replace(/\s+/g, " ").trim();
   let out: string;
@@ -430,6 +477,19 @@ export function monthKeysBetween(fromTs: number, toTs: number): string[] {
 
 export function statusLabel(status: "active" | "expanded" | "closed"): string {
   return status === "closed" ? "Closed" : status === "expanded" ? "Expanded" : "Active";
+}
+
+/** One official notice address, however it was written: with or without
+ * "www.", a trailing slash or a query string. Two records with the same key
+ * are the same notice. */
+export function noticeKey(url: string): string {
+  return url
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, "")
+    .replace(/^www\./, "")
+    .replace(/[?#].*$/, "")
+    .replace(/\/+$/, "");
 }
 
 /** FSIS publishes public health alerts in the same feed as recalls. */

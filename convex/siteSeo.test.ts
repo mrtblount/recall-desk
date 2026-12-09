@@ -18,10 +18,13 @@ import {
   termsPage,
 } from "./site/staticPages";
 import {
+  citation,
   DESCRIPTION_MAX,
   fitClause,
   fitWords,
   headlineLead,
+  noticeKey,
+  publicNumber,
   recallSlug,
   seoDescription,
   seoTitle,
@@ -167,23 +170,142 @@ describe("recall page titles", () => {
     expect(original).not.toBe(expanded);
     expect(expanded).toContain("expanded");
   });
+  test("an expanded recall says so even when the headline leaves no room for a date", () => {
+    // Real pair (FSIS 101-2017): before this rule both pages were titled
+    // "America New York RI Wang Food Group Recalls Sausage (Sep 2017)".
+    const base = {
+      source: "fsis",
+      title: "America New York RI Wang Food Group Recalls Sausage Products Due To Misbranding and an Undeclared Allergen",
+    };
+    const original = seoTitle(recall({ ...base, sourceId: "101-2017", publishedAt: Date.UTC(2017, 8, 15) }), "Recall Desk");
+    const expanded = seoTitle(recall({ ...base, sourceId: "101-2017-EXP", publishedAt: Date.UTC(2017, 8, 27) }), "Recall Desk");
+    expect(original).toBe("America New York RI Wang Food Group Recalls Sausage (Sep 2017)");
+    expect(expanded).toBe("America New York RI Wang Food Group Recalls Sausage (expanded)");
+    // A headline cut for length keeps the marker too.
+    const cut = seoTitle(
+      recall({
+        source: "fsis",
+        sourceId: "013-2014-EXP",
+        title: "California Firm Recalls Unwholesome Meat Products Produced Without the Benefit of Full Inspection",
+        publishedAt: Date.UTC(2014, 1, 18),
+      }),
+      "Recall Desk",
+    );
+    expect(cut).toMatch(/… \(expanded\)$/);
+    expect(cut.length).toBeLessThanOrEqual(TITLE_MAX);
+    // A headline that already says "Expands" is dated like any other.
+    expect(
+      seoTitle(
+        recall({
+          source: "fsis",
+          sourceId: "006-2026-EXP",
+          title: "Ajinomoto Foods North America, Inc. Expands Recall of Frozen Chicken Products Due to Possible Foreign Matter",
+          publishedAt: Date.UTC(2026, 2, 4),
+        }),
+        "Recall Desk",
+      ),
+    ).toBe("Ajinomoto Foods North America Expands Recall… (Mar 2026)");
+  });
+  test("the month outranks the closing word Products", () => {
+    // Real pair (FSIS 007-2017 in January, 080-2017 in July): the year alone
+    // gave both the same title.
+    const base = { source: "fsis", title: "Willow Tree Poultry Farm, Inc. Recalls Chicken Salad Products Due To Misbranding" };
+    const january = seoTitle(recall({ ...base, sourceId: "007-2017", publishedAt: Date.UTC(2017, 0, 18) }), "Recall Desk");
+    const july = seoTitle(recall({ ...base, sourceId: "080-2017", publishedAt: Date.UTC(2017, 6, 1) }), "Recall Desk");
+    expect(january).toBe("Willow Tree Poultry Farm Recalls Chicken Salad (Jan 2017)");
+    expect(july).toBe("Willow Tree Poultry Farm Recalls Chicken Salad (Jul 2017)");
+  });
+  test("two notices under one headline in one month end with their own numbers", () => {
+    const base = { source: "fsis", title: "Texas Firm Recalls Pork Products Due To Misbranding and Undeclared Allergens", publishedAt: Date.UTC(2014, 11, 27) };
+    const a = seoTitle(recall({ ...base, sourceId: "089-2014" }), "Recall Desk", { distinct: true });
+    const b = seoTitle(recall({ ...base, sourceId: "090-2014" }), "Recall Desk", { distinct: true });
+    expect(a).toBe("Texas Firm Recalls Pork Products (FSIS 089-2014) | Recall Desk");
+    expect(b).toBe("Texas Firm Recalls Pork Products (FSIS 090-2014) | Recall Desk");
+    // The agency is not named twice.
+    expect(
+      seoTitle(
+        recall({
+          source: "fsis",
+          sourceId: "pha-102517",
+          title: "FSIS Issues Public Health Alert for Poultry Products Due to Possible Listeria Contamination",
+          hazard: "Public health alert",
+          publishedAt: Date.UTC(2017, 9, 25),
+        }),
+        "Recall Desk",
+        { distinct: true },
+      ),
+    ).toBe("FSIS Alert: Poultry Products (pha-102517) | Recall Desk");
+    // A number with brackets of its own does not nest them.
+    expect(
+      seoTitle(
+        recall({
+          source: "fsis",
+          sourceId: "014-2015(Original)",
+          title: "Illinois Firm Recalls Chicken Products Produced Without Adequate Ready-To-Eat HACCP Plan",
+          publishedAt: Date.UTC(2015, 0, 17),
+        }),
+        "Recall Desk",
+        { distinct: true },
+      ),
+    ).toBe("Illinois Firm Recalls Chicken Products… (014-2015 Original)");
+    // CPSC: the printed recall number once it is known, never the bare record id.
+    const sliders = { title: "Magnetic Fidget Sliders Recalled Due to Risk of Serious Injury; Sold on Amazon by BUSOHA", sourceId: "10900" };
+    expect(seoTitle(recall({ ...sliders, recallNumber: "26-612" }), "Recall Desk", { distinct: true })).toBe(
+      "Magnetic Fidget Sliders Recalled (CPSC 26-612) | Recall Desk",
+    );
+    expect(seoTitle(recall(sliders), "Recall Desk", { distinct: true })).toBe(
+      "Magnetic Fidget Sliders Recalled (CPSC record 10900)",
+    );
+  });
   test("never exceed the limit, whatever the headline", () => {
     const long = "A Very Long Company Name Incorporated Recalls An Extremely Long List Of Assorted Household Products And Accessories";
     for (const source of ["cpsc", "fsis", "fda"] as const) {
-      const title = seoTitle(recall({ source, title: long, productDesc: long, sourceId: "X-0001-2026" }), "Recall Desk");
-      expect(title.length).toBeLessThanOrEqual(TITLE_MAX);
-      expect(title).not.toContain("……");
+      for (const sourceId of ["X-0001-2026", "X-0001-2026-EXP"]) {
+        for (const distinct of [false, true]) {
+          const title = seoTitle(recall({ source, title: long, productDesc: long, sourceId }), "Recall Desk", { distinct });
+          expect(title.length).toBeLessThanOrEqual(TITLE_MAX);
+          expect(title).not.toContain("……");
+        }
+      }
     }
+  });
+});
+
+describe("the number a notice is cited by", () => {
+  test("is the number printed on the notice, which for the CPSC is not its record id", () => {
+    expect(publicNumber(fda())).toBe("D-0785-2026");
+    expect(publicNumber(recall({ source: "fsis", sourceId: "019-2026" }))).toBe("019-2026");
+    expect(publicNumber(recall({ recallNumber: "27-051" }))).toBe("27-051");
+    // The CPSC record id alone is not a recall number anyone can look up.
+    expect(publicNumber(recall())).toBeNull();
+  });
+  test("reads as a citation in a sentence", () => {
+    expect(citation(recall({ recallNumber: "27-051" }))).toBe("CPSC recall 27-051");
+    expect(citation(recall())).toBe("CPSC record 11084");
+    expect(citation(recall({ source: "fsis", sourceId: "pha-102517", hazard: "Public health alert" }))).toBe(
+      "USDA-FSIS public health alert pha-102517",
+    );
+  });
+  test("one notice address has one key however it was written", () => {
+    expect(noticeKey("https://cpsc.gov/Recalls/2026/Char-Broil-Recalls-Grills")).toBe(
+      noticeKey("https://www.cpsc.gov/Recalls/2026/Char-Broil-Recalls-Grills/?utm=x"),
+    );
+    expect(noticeKey("https://www.cpsc.gov/Recalls/2026/A")).not.toBe(noticeKey("https://www.cpsc.gov/Recalls/2026/B"));
   });
 });
 
 describe("recall page descriptions", () => {
   test("say what can happen, what is offered, and the agency's own number and date", () => {
-    const text = seoDescription(recall());
+    const text = seoDescription(recall({ recallNumber: "27-051" }));
     expect(text).toBe(
-      "The recalled climbing stick aiders’ support rope can pull apart or break while in use. Remedy: repair. About 8,280 units. CPSC recall 11084, December 3, 2026.",
+      "The recalled climbing stick aiders’ support rope can pull apart or break while in use. Remedy: repair. CPSC recall 27-051, December 3, 2026.",
     );
     expect(text.length).toBeLessThanOrEqual(DESCRIPTION_MAX);
+  });
+  test("never pass a CPSC record id off as a recall number", () => {
+    const text = seoDescription(recall());
+    expect(text).toContain("CPSC record 11084, December 3, 2026.");
+    expect(text).not.toContain("recall 11084");
   });
   test("name the product for FDA records and never print a missing count", () => {
     const text = seoDescription(fda());

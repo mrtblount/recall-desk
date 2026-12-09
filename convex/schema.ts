@@ -39,6 +39,11 @@ export const recallDoc = v.object({
   imageCaption: v.optional(v.string()),
   unitsText: v.optional(v.string()),
   publishedAt: v.number(),
+  /** The number the agency prints on the notice, where that is not the
+   * sourceId. CPSC only: its data service keys records by an internal
+   * RecallID (our sourceId, "10818") while the notice says "26-554". Not
+   * part of contentHash: see hashed() in crawl/cpsc.ts. */
+  recallNumber: v.optional(v.string()),
   lastSeenAt: v.number(),
   /** Set when a match sweep was dropped by the per-run cap; drained by cron. */
   needsMatchSweep: v.optional(v.boolean()),
@@ -115,11 +120,23 @@ export default defineSchema({
     publishedAt: v.number(),
     /** Last time the recall's content changed (sitemap lastmod). */
     updatedAt: v.number(),
+    /** Set when this record is a second copy of a notice another record
+     * already covers (CPSC's service has listed one notice under two ids).
+     * Such a row is left out of every list and its address redirects to the
+     * page of the record named here. See settlePageRow in site/data.ts. */
+    twinOf: v.optional(v.id("recalls")),
+    /** The <title> this page gets from the title rules alone. Indexed, so a
+     * second notice that would get the same one is noticed when it arrives. */
+    titleKey: v.optional(v.string()),
+    /** True when another page has the same titleKey: both then close their
+     * title with the notice's own number instead of the date. */
+    sharesTitle: v.optional(v.boolean()),
   })
     .index("by_slug", ["slug"])
     .index("by_recallId", ["recallId"])
     .index("by_publishedAt", ["publishedAt"])
-    .index("by_source_and_publishedAt", ["source", "publishedAt"]),
+    .index("by_source_and_publishedAt", ["source", "publishedAt"])
+    .index("by_titleKey", ["titleKey"]),
 
   /** Messages from the public contact form. Kept so nothing is lost when
    * forwarding by email is unavailable. */

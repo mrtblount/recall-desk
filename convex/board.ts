@@ -49,7 +49,8 @@ export const search = query({
         .query("recallPages")
         .withIndex("by_recallId", (q) => q.eq("recallId", recall._id))
         .unique();
-      if (page !== null) out.push({ slug: page.slug, recall });
+      // A second copy of a notice is not listed (see twinOf in the schema).
+      if (page !== null && page.twinOf === undefined) out.push({ slug: page.slug, recall });
     }
     return out;
   },

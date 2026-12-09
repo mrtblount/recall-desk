@@ -16,6 +16,7 @@ import {
   monthLabel,
   monthRange,
   noticeKind,
+  publicNumber,
   seoDescription,
   seoTitle,
   SOURCE_LABEL,
@@ -114,7 +115,7 @@ export function recallPath(slug: string): string {
 
 export function recallPage(
   site: SiteCtx,
-  data: { slug: string; updatedAt: number; recall: Recall; related: PageRow[] },
+  data: { slug: string; updatedAt: number; recall: Recall; related: PageRow[]; sharesTitle?: boolean },
 ): string {
   const { recall, slug } = data;
   const title = displayTitle(recall);
@@ -128,9 +129,13 @@ export function recallPage(
   const path = recallPath(slug);
   const description = seoDescription(recall);
 
+  // The number printed on the notice: the one to quote to the company.
+  const number = publicNumber(recall);
   const facts: Array<[string, string]> = [
     ["Agency", `<a href="/recalls/${recall.source}">${esc(SOURCE_NAME[recall.source])}</a>`],
-    [recall.source === "fsis" ? "Notice number" : "Recall number", esc(recall.sourceId)],
+    ...(number !== null
+      ? [[recall.source === "fsis" ? "Notice number" : "Recall number", esc(number)] as [string, string]]
+      : []),
     ["Published", `<time datetime="${isoDate(recall.publishedAt)}">${longDate(recall.publishedAt)}</time>`],
     ["Status", esc(statusLabel(recall.status))],
   ];
@@ -144,9 +149,12 @@ export function recallPage(
       `<section class="section"><p class="note">This ${kind} is closed. It is listed for reference, and the remedy below may no longer be available. Check the official source for current status.</p></section>`,
     );
   }
-  sections.push(
-    `<section class="section" aria-labelledby="hazard-h"><h2 id="hazard-h">The hazard</h2><p class="hazard">${esc(recall.hazard)}</p></section>`,
-  );
+  // A record can arrive without hazard text; an empty section says nothing.
+  if (recall.hazard.trim() !== "") {
+    sections.push(
+      `<section class="section" aria-labelledby="hazard-h"><h2 id="hazard-h">The hazard</h2><p class="hazard">${esc(recall.hazard)}</p></section>`,
+    );
+  }
   const whatParts = [recall.productDesc, recall.description]
     .map((t) => t.trim())
     .filter((t, i, all) => t !== "" && all.indexOf(t) === i);
@@ -238,7 +246,7 @@ ${watchCard()}
   const meta: PageMeta = {
     origin: site.origin,
     path,
-    title: seoTitle(recall, SITE_NAME),
+    title: seoTitle(recall, SITE_NAME, { distinct: data.sharesTitle === true }),
     description,
     // A link preview has room for the whole headline.
     socialTitle: fitWords(title, 110),
@@ -306,11 +314,12 @@ export function recallMarkdown(site: SiteCtx, slug: string, recall: Recall): str
   const official = safeUrl(recall.url);
   const remedy = safeUrl(recall.remedyUrl);
   const units = recall.unitsText ? unitsLabel(recall.unitsText) : "";
+  const number = publicNumber(recall);
   const lines: string[] = [
     `# ${mdInline(title)}`,
     "",
     `- Agency: ${SOURCE_LABEL[recall.source]} (${SOURCE_NAME[recall.source]})`,
-    `- ${recall.source === "fsis" ? "Notice" : "Recall"} number: ${mdInline(recall.sourceId)}`,
+    ...(number !== null ? [`- ${recall.source === "fsis" ? "Notice" : "Recall"} number: ${mdInline(number)}`] : []),
     `- Published: ${isoDate(recall.publishedAt)}`,
     `- Status: ${statusLabel(recall.status)}`,
   ];
