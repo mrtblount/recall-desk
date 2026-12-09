@@ -12,7 +12,7 @@
 - **Auth:** Convex Auth
 - **AI models:** gpt-5.6-luna (receipt extraction incl. vision, match adjudication, remedy extraction, claim drafting; terra staged for escalation)
 - **Started:** 2026-08-30T06:30:40Z
-- **Last updated:** 2026-12-09T00:01:36Z
+- **Last updated:** 2026-12-09T00:09:40Z
 
 ## What this is
 
@@ -320,3 +320,6 @@ An independent code review found no authorization hole and no HTML injection, an
 Verified: 140 tests pass. On production: old addresses redirect for the page, its markdown twin and the API; the yearly sitemaps still hold all 2,457 recall URLs; the item list, the plan card and the start of checkout were exercised in a browser after the last deploy. Still not exercised: a real payment. One thing the review raised was left alone on purpose and is the owner's call: the model-spend guard in `convex/ai.ts` stops all model calls at 70 USD in total, which was a hackathon rule and would switch matching off for paying users once reached (spend so far is about one cent).
 
 Convex features: HTTP actions (`convex/site/routes.ts`), indexes and paginated queries (`convex/items.ts`, `convex/site/data.ts`), scheduled functions, tests (`convex/sitePages.test.ts`, `convex/billing.test.ts`).
+
+### 2026-12-09 - 329be75 (sign-in code limit)
+Requesting a sign-in code emails whatever address was typed, so one address now gets at most 5 codes in ten minutes and 15 in a day (`convex/signInThrottle.ts`). Convex Auth hands the action ctx to `sendVerificationRequest` at runtime, which is where the check runs; it fails open, so a broken limiter can never be the reason nobody signs in. Testing it in a browser showed a side effect worth writing down: the library has already replaced the previous code by the time the send is refused, so the message tells the person their earlier codes no longer work. Also changed: the sample-flow wording now says what happens (we draft, you review and send). Verified on dev and on production with real emailed codes; 142 tests pass.
