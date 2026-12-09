@@ -219,3 +219,33 @@ a.product-frame { cursor: pointer; }
    mounts; an entry animation here would replay over text already on screen. */
 .hero-copy { animation: none; }
 .plan-link { font: inherit; padding: 0; color: var(--ink); gap: 6px; }
+
+/* ---- Hero art: keep the picture inside the hero on wide screens ----
+   The art is a square image, absolutely positioned and centred on the hero.
+   Its side was 55% of the page width with no upper bound, so from about
+   1400px wide it grew taller than the hero and its box spilled over the
+   header rule above and the "Public recall board" bar below, washing out
+   the text there. Its side is now also capped by the hero's own minimum
+   height. Desktop layouts only: at 1100px and below the design's own rules
+   size it and it already fits. */
+@media (min-width: 1101px) {
+  .hero { --hero-min: 690px; }
+  .hero-art { width: min(55%, calc(var(--hero-min) - 36px)); }
+}
+@media (min-width: 1550px) {
+  .hero { --hero-min: 750px; }
+}
+/* The photo's own backdrop is a shade lighter than the page, so its square
+   edge showed. Fading the outer few percent leaves no edge to see. */
+.hero-art > img {
+  -webkit-mask-image:
+    linear-gradient(to right, transparent 0, #000 5%, #000 96%, transparent 100%),
+    linear-gradient(to bottom, transparent 0, #000 5%, #000 95%, transparent 100%);
+  -webkit-mask-composite: source-in;
+  mask-image:
+    linear-gradient(to right, transparent 0, #000 5%, #000 96%, transparent 100%),
+    linear-gradient(to bottom, transparent 0, #000 5%, #000 95%, transparent 100%);
+  mask-composite: intersect;
+}
+/* Whatever sits above it, the bar's own text is never painted under. */
+.board-status { position: relative; z-index: 2; }
