@@ -22,7 +22,11 @@ export async function receiptCapReached(
     .query("emailsProcessed")
     .withIndex("by_userId", (q) => q.eq("userId", userId).gte("_creationTime", dayStart))
     .filter((q) =>
-      q.or(q.eq(q.field("classification"), "receipt"), q.eq(q.field("manual"), true)),
+      q.or(
+        q.eq(q.field("classification"), "receipt"),
+        q.eq(q.field("manual"), true),
+        q.eq(q.field("spentExtraction"), true),
+      ),
     )
     .take(MAX_RECEIPTS_PER_USER_PER_DAY);
   return counted.length >= MAX_RECEIPTS_PER_USER_PER_DAY;

@@ -378,3 +378,124 @@ test("a forwarded receipt for a full desk is ledgered as over_limit and never re
     vi.unstubAllEnvs();
   }
 });
+
+test("a forwarded receipt keeps counting toward the daily cap after it is reclassified", async () => {
+  vi.stubEnv("AGENTMAIL_RECEIPTS_ADDRESS", "recalldesk@agentmail.to");
+  try {
+    const t = setup();
+    const userId = await newUser(t, "capped");
+    // Twenty forwarded receipts whose model call was spent, then reclassified:
+    // some were not receipts after all, some found no room on the plan.
+    await t.run(async (ctx) => {
+      for (let i = 0; i < 20; i++) {
+        await ctx.db.insert("emailsProcessed", {
+          messageId: `<spent-${i}@example>`,
+          userId,
+          classification: i % 2 === 0 ? "unknown" : "over_limit",
+          itemIdsCreated: [],
+          spentExtraction: true,
+        });
+      }
+    });
+    await t.mutation(internal.email.onMessageReceived, {
+      message: {
+        message_id: "<the-21st@example>",
+        inbox_id: "recalldesk@agentmail.to",
+        thread_id: "t-21",
+        from: "Shop <orders@shop.example>",
+        to: ["recalldesk+capped@agentmail.to"],
+        subject: "Your order confirmation",
+        preview: "Thanks for your purchase",
+        text: "Order #21",
+      },
+      thread: {},
+      eventId: "evt-21",
+    });
+    const row = await t.run(
+      async (ctx) =>
+        await ctx.db
+          .query("emailsProcessed")
+          .withIndex("by_messageId", (q) => q.eq("messageId", "<the-21st@example>"))
+          .unique(),
+    );
+    // Capped: ledgered without a model call, and not marked as spent.
+    expect(row).toMatchObject({ classification: "unknown" });
+    expect(row!.spentExtraction).toBeUndefined();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+test("a desk of any size can be read to the end, and dismissed rows never hide active ones", async () => {
+  const t = setup();
+  const userId = await newUser(t, "bigdesk");
+  await t.run(async (ctx) => {
+    // 130 active items, then 150 newer rows that have all been dismissed.
+    for (let i = 0; i < 130; i++) {
+      await ctx.db.insert("items", { userId, sourceMessageId: `a:${i}`, product: `Active ${i}`, confidence: 1, status: "active" });
+    }
+    for (let i = 0; i < 150; i++) {
+      await ctx.db.insert("items", { userId, sourceMessageId: `d:${i}`, product: `Gone ${i}`, confidence: 1, status: "dismissed" });
+    }
+  });
+  const asOwner = t.withIdentity({ subject: `${userId}|s` });
+
+  // The older bundle's list: 100 active items, not an empty list behind 100 dismissed rows.
+  const legacy = await asOwner.query(api.items.myItems, {});
+  expect(legacy).toHaveLength(100);
+  expect(legacy.every((i) => i.status === "active")).toBe(true);
+
+  // The desk header counts what is actually watched (capped at 101 for display).
+  const desk = await asOwner.query(api.users.myDesk, {});
+  expect(desk!.itemsCount).toBe(101);
+
+  // Paging reaches every active item exactly once.
+  const seen = new Set<string>();
+  let cursor: string | null = null;
+  for (let page = 0; page < 20; page++) {
+    const out: { page: Array<{ product: string; status: string }>; isDone: boolean; continueCursor: string } =
+      await asOwner.query(api.items.myItemsPage, { paginationOpts: { numItems: 24, cursor } });
+    for (const item of out.page) {
+      expect(item.status).toBe("active");
+      seen.add(item.product);
+    }
+    if (out.isDone) break;
+    cursor = out.continueCursor;
+  }
+  expect(seen.size).toBe(130);
+
+  // Signed out: an empty page, not an error.
+  expect(await t.query(api.items.myItemsPage, { paginationOpts: { numItems: 5, cursor: null } })).toMatchObject({
+    page: [],
+    isDone: true,
+  });
+});
+
+test("the send allowlist accepts exactly one plain address, so a list can never ride in on an allowed domain", async () => {
+  vi.stubEnv("ALLOWED_RECIPIENTS", "owner@four30.co, @four30.co, recalldesk@agentmail.to");
+  try {
+    const { isAllowedRecipient, assertAllowedRecipient } = await import("./mail");
+    // Still allowed, exactly as before.
+    expect(isAllowedRecipient("owner@four30.co")).toBe(true);
+    expect(isAllowedRecipient("  Anyone@Four30.co ")).toBe(true);
+    expect(isAllowedRecipient("recalldesk+test@agentmail.to")).toBe(true);
+    // Still refused.
+    expect(isAllowedRecipient("claims@maker.example")).toBe(false);
+    expect(isAllowedRecipient("x@evilfour30.co")).toBe(false);
+    // Refused now: anything that is not a single bare address.
+    for (const sneaky of [
+      "stranger@evil.example, x@four30.co",
+      "stranger@evil.example;x@four30.co",
+      "stranger@evil.example x@four30.co",
+      "Stranger <stranger@evil.example>, <x@four30.co>",
+      "stranger@evil.example\nbcc: x@four30.co",
+      "x@four30.co>",
+      "",
+    ]) {
+      expect(isAllowedRecipient(sneaky), JSON.stringify(sneaky)).toBe(false);
+      expect(() => assertAllowedRecipient(sneaky), JSON.stringify(sneaky)).toThrow(/allowlist/);
+    }
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});

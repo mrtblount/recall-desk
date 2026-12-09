@@ -31,9 +31,11 @@ export const myDesk = query({
       base !== null && user.userTag !== undefined
         ? base.replace("@", `+${user.userTag}@`)
         : null;
+    // Active items only, through the status index: a desk with many
+    // dismissed rows must still count what it is actually watching.
     const items = await ctx.db
       .query("items")
-      .withIndex("by_userId", (q) => q.eq("userId", userId))
+      .withIndex("by_userId_and_status", (q) => q.eq("userId", userId).eq("status", "active"))
       .take(101);
     const matches = await ctx.db
       .query("matches")

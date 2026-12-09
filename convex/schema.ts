@@ -125,6 +125,14 @@ export default defineSchema({
     forwardError: v.optional(v.string()),
   }),
 
+  /** Former addresses of recall pages. A slug is stamped once; on the rare
+   * occasion one is corrected (see site/data.ts restampDriftedSlugs), the
+   * old address is kept here and answers with a permanent redirect. */
+  recallSlugAliases: defineTable({
+    slug: v.string(),
+    recallId: v.id("recalls"),
+  }).index("by_slug", ["slug"]),
+
   /** One row per detected content change of a recall. Each row ARCHIVES the
    * superseded version (its hash + full content snapshot) so the M4 diff
    * showcase can reconstruct what changed even though the recalls row was
@@ -299,6 +307,11 @@ export default defineSchema({
     /** True for paste / photo / typed-in intakes: they count toward the
      * daily budget whatever they later classify as (each cost an LLM call). */
     manual: v.optional(v.boolean()),
+    /** True for a forwarded email whose extraction was enqueued. Like
+     * `manual`, it keeps the row counting toward the daily budget after it is
+     * reclassified (not a receipt, or no room on the plan): the model call
+     * was spent either way. */
+    spentExtraction: v.optional(v.boolean()),
   })
     .index("by_messageId", ["messageId"])
     .index("by_userId", ["userId"]),

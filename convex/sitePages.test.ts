@@ -3,6 +3,7 @@ import { convexTest } from "convex-test";
 import { afterEach, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import schema from "./schema";
+import { homeMarkdown, llmsTxt, recallLine } from "./site/api";
 import { recallMarkdown, recallPage } from "./site/pages";
 
 // convex-test resolves function modules relative to the convex/ directory,
@@ -193,6 +194,28 @@ test("the markdown twin carries the same facts and never an unsafe link", () => 
   expect(md).not.toMatch(/remedy page: data:/);
 });
 
+test("crawled text in markdown can not open a link or a tag of its own", () => {
+  const site = { origin: "https://www.recalldesk.store", indexable: true };
+  const sneaky = {
+    ...hostile,
+    title: "Evil](https://evil.example) [click",
+    hazard: "See [the fix](https://evil.example/fix) <script>alert(1)</script>",
+    remedyOptions: ["Refund](https://evil.example)"],
+  };
+  const outputs = [
+    recallMarkdown(site, "evil-cpsc-1", sneaky),
+    recallLine(site, { slug: "evil-cpsc-1", recall: sneaky }),
+    llmsTxt(site, { latest: [{ slug: "evil-cpsc-1", recall: sneaky }], recallsTracked: 1 }),
+    homeMarkdown(site, { latest: [{ slug: "evil-cpsc-1", recall: sneaky }], recallsTracked: 1 }),
+  ];
+  for (const md of outputs) {
+    // Every markdown link target in the output is on our own origin or a known official site.
+    const targets = [...md.matchAll(/(?<!\\)\]\((https?:[^)\s]+)\)/g)].map((m) => new URL(m[1]).host);
+    expect(targets.every((host) => host === "www.recalldesk.store" || host === "www.rfc-editor.org"), targets.join(",")).toBe(true);
+    expect(md).not.toContain("<script>");
+  }
+});
+
 test("the contact form stores every message but cannot be used to drain the daily email allowance", async () => {
   const t = convexTest(schema, modules);
   // Ten messages already forwarded today.
@@ -226,7 +249,7 @@ test("the contact form stores every message but cannot be used to drain the dail
 test("the contact form's hourly brake answers busy instead of storing without limit", async () => {
   const t = convexTest(schema, modules);
   await t.run(async (ctx) => {
-    for (let i = 0; i < 21; i++) {
+    for (let i = 0; i < 61; i++) {
       await ctx.db.insert("contactMessages", { email: `p${i}@example.org`, topic: "general", message: "hello there" });
     }
   });
@@ -234,7 +257,16 @@ test("the contact form's hourly brake answers busy instead of storing without li
     email: "one-more@example.org", topic: "general", message: "is anyone there?",
   });
   expect(outcome).toBe("busy");
-  expect(await t.run(async (ctx) => (await ctx.db.query("contactMessages").collect()).length)).toBe(21);
+  expect(await t.run(async (ctx) => (await ctx.db.query("contactMessages").collect()).length)).toBe(61);
+});
+
+test("one address repeating itself is slowed down without closing the form to anyone else", async () => {
+  const t = convexTest(schema, modules);
+  const send = (email: string) =>
+    t.mutation(internal.site.contact.submit, { email, topic: "general", message: "hello, a question" });
+  for (let i = 0; i < 5; i++) expect(await send("same@example.org")).toBe("ok");
+  expect(await send("same@example.org")).toBe("busy");
+  expect(await send("someone-else@example.org")).toBe("ok");
 });
 
 test("the archive lists only months that have recalls, newest first, however sparse the old data is", async () => {
@@ -260,4 +292,38 @@ test("the archive lists only months that have recalls, newest first, however spa
 test("an empty corpus has no archive months", async () => {
   const t = convexTest(schema, modules);
   expect(await t.query(internal.site.data.activeMonths, { limit: 600 })).toEqual([]);
+});
+
+test("a corrected address keeps its old one as a redirect target, and correcting twice changes nothing", async () => {
+  const t = convexTest(schema, modules);
+  // A page stamped under the old rules, which cut "Dr. Praeger's…" down to "Dr".
+  const recallId = await t.run(async (ctx) => {
+    const id = await ctx.db.insert("recalls", {
+      source: "fda", sourceId: "F-0694-2025", url: "https://www.fda.gov/safety/recalls",
+      title: "Dr. Praeger's California Veggie Burgers, 10 oz…", description: "", brandNames: ["Dr. Praeger's Sensible Foods"],
+      productDesc: "Dr. Praeger's California Veggie Burgers, 10 oz box", upcs: [], hazard: "Class II — undeclared milk.",
+      remedySummary: "", remedyOptions: [], publishedAt: Date.UTC(2025, 2, 1), lastSeenAt: 1, contentHash: "h", status: "active",
+    });
+    await ctx.db.insert("recallPages", {
+      recallId: id, slug: "dr-recalled-by-dr-praegers-sensible-foods-fda-f-0694-2025", source: "fda",
+      title: "x", status: "active", publishedAt: Date.UTC(2025, 2, 1), updatedAt: 1,
+    });
+    return id;
+  });
+  const drift = await t.query(internal.site.data.slugDrift, { cursor: null });
+  expect(drift.drifted).toHaveLength(1);
+
+  expect(await t.mutation(internal.site.data.restampDriftedBatch, { cursor: null })).toMatchObject({ restamped: 1 });
+  const fresh = "dr-praegers-california-veggie-burgers-recalled-by-dr-praegers-fda-f-0694-2025";
+  const rows = await pages(t);
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({ slug: fresh, recallId });
+  // The old address resolves to the new one; an address that never existed resolves to nothing.
+  expect(await t.query(internal.site.data.currentSlugFor, { slug: "dr-recalled-by-dr-praegers-sensible-foods-fda-f-0694-2025" })).toBe(fresh);
+  expect(await t.query(internal.site.data.currentSlugFor, { slug: "never-was-fda-1" })).toBeNull();
+  expect(await t.query(internal.site.data.pageBySlug, { slug: fresh })).not.toBeNull();
+  // Idempotent.
+  expect(await t.mutation(internal.site.data.restampDriftedBatch, { cursor: null })).toMatchObject({ restamped: 0 });
+  expect((await t.query(internal.site.data.slugDrift, { cursor: null })).drifted).toHaveLength(0);
+  expect(await t.run(async (ctx) => (await ctx.db.query("recallSlugAliases").collect()).length)).toBe(1);
 });

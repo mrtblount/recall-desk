@@ -3,6 +3,7 @@ import { v } from "convex/values";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import {
+  env,
   internalAction,
   internalMutation,
   internalQuery,
@@ -116,6 +117,117 @@ export const backfillRecallPages = internalAction({
       cursor = out.nextCursor;
     }
     return { created, batches };
+  },
+});
+
+/**
+ * Maintenance: page rows whose stored slug is not what recallSlug would
+ * produce from the recall today. Slugs are stamped once on purpose, so this
+ * only matters after the slug rules themselves change; it reports, it does
+ * not rewrite. Call with the returned cursor until it is null.
+ */
+export const slugDrift = internalQuery({
+  args: { cursor: v.union(v.string(), v.null()) },
+  returns: v.object({
+    checked: v.number(),
+    drifted: v.array(v.object({ stored: v.string(), fresh: v.string() })),
+    nextCursor: v.union(v.string(), v.null()),
+  }),
+  handler: async (ctx, args) => {
+    const page = await ctx.db
+      .query("recallPages")
+      .withIndex("by_publishedAt")
+      .paginate({ numItems: 300, cursor: args.cursor });
+    const drifted: Array<{ stored: string; fresh: string }> = [];
+    for (const row of page.page) {
+      const recall = await ctx.db.get("recalls", row.recallId);
+      if (recall === null) continue;
+      const fresh = recallSlug(recall);
+      // "-2" style suffixes are collision bumps, not drift.
+      if (fresh !== row.slug && !row.slug.startsWith(`${fresh}-`)) drifted.push({ stored: row.slug, fresh });
+    }
+    return { checked: page.page.length, drifted, nextCursor: page.isDone ? null : page.continueCursor };
+  },
+});
+
+/** Where a former address points now, or null if the slug was never one. */
+export const currentSlugFor = internalQuery({
+  args: { slug: v.string() },
+  returns: v.union(v.string(), v.null()),
+  handler: async (ctx, args) => {
+    const alias = await ctx.db
+      .query("recallSlugAliases")
+      .withIndex("by_slug", (q) => q.eq("slug", args.slug))
+      .first();
+    if (alias === null) return null;
+    const page = await ctx.db
+      .query("recallPages")
+      .withIndex("by_recallId", (q) => q.eq("recallId", alias.recallId))
+      .unique();
+    return page?.slug ?? null;
+  },
+});
+
+/**
+ * Maintenance, one batch: give drifted rows (see slugDrift) the slug the
+ * current rules produce, and keep each old slug as an alias so the old
+ * address redirects. This is the only place a stamped slug is rewritten;
+ * run it only after the slug rules were deliberately corrected.
+ */
+export const restampDriftedBatch = internalMutation({
+  args: { cursor: v.union(v.string(), v.null()) },
+  returns: v.object({ restamped: v.number(), nextCursor: v.union(v.string(), v.null()) }),
+  handler: async (ctx, args) => {
+    const page = await ctx.db
+      .query("recallPages")
+      .withIndex("by_publishedAt")
+      .paginate({ numItems: 150, cursor: args.cursor });
+    const moved: string[] = [];
+    for (const row of page.page) {
+      const recall = await ctx.db.get("recalls", row.recallId);
+      if (recall === null) continue;
+      const fresh = recallSlug(recall);
+      if (fresh === row.slug || row.slug.startsWith(`${fresh}-`)) continue;
+      let slug = fresh;
+      for (let bump = 2; bump <= 12; bump++) {
+        const taken = await ctx.db
+          .query("recallPages")
+          .withIndex("by_slug", (q) => q.eq("slug", slug))
+          .unique();
+        if (taken === null) break;
+        slug = `${fresh}-${bump}`;
+      }
+      await ctx.db.insert("recallSlugAliases", { slug: row.slug, recallId: row.recallId });
+      await ctx.db.patch("recallPages", row._id, { slug });
+      moved.push(slug);
+    }
+    if (moved.length > 0 && env.INDEXNOW_KEY && env.PUBLIC_ORIGIN) {
+      await ctx.scheduler.runAfter(0, internal.site.indexnow.submit, {
+        paths: moved.map((slug) => `/recalls/${slug}`),
+      });
+    }
+    return { restamped: moved.length, nextCursor: page.isDone ? null : page.continueCursor };
+  },
+});
+
+export const restampDriftedSlugs = internalAction({
+  args: {},
+  returns: v.object({ restamped: v.number(), batches: v.number() }),
+  handler: async (ctx) => {
+    let cursor: string | null = null;
+    let restamped = 0;
+    let batches = 0;
+    for (;;) {
+      const out: { restamped: number; nextCursor: string | null } = await ctx.runMutation(
+        internal.site.data.restampDriftedBatch,
+        { cursor },
+      );
+      restamped += out.restamped;
+      batches++;
+      if (out.nextCursor === null || batches > 400) break;
+      cursor = out.nextCursor;
+    }
+    return { restamped, batches };
   },
 });
 

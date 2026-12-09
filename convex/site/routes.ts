@@ -368,7 +368,7 @@ export function registerSiteRoutes(http: HttpRouter): void {
       const site = siteCtx(req);
       const url = new URL(req.url);
       const rest = decode(url.pathname.slice("/recalls/".length).replace(/\/+$/, ""));
-      if (rest === null) return html(notFoundPage(site, url.pathname), 404);
+      if (rest === null) return notFound(site, req, url.pathname);
       if (rest === "") return Response.redirect(`${site.origin}/recalls`, 308);
 
       if (isLiveSource(rest)) {
@@ -385,7 +385,7 @@ export function registerSiteRoutes(http: HttpRouter): void {
       if (rest.startsWith("archive/")) {
         const key = rest.slice("archive/".length);
         const range = monthRange(key);
-        if (range === null) return html(notFoundPage(site, url.pathname), 404);
+        if (range === null) return notFound(site, req, url.pathname);
         const [rows, months] = await Promise.all([
           ctx.runQuery(internal.site.data.month, { start: range.start, end: range.end }),
           archiveMonths(ctx),
@@ -395,9 +395,19 @@ export function registerSiteRoutes(http: HttpRouter): void {
 
       const asMarkdown = rest.endsWith(".md");
       const slug = asMarkdown ? rest.slice(0, -3) : rest;
-      if (!SLUG_RE.test(slug)) return html(notFoundPage(site, url.pathname), 404);
+      if (!SLUG_RE.test(slug)) return notFound(site, req, url.pathname);
       const page = await ctx.runQuery(internal.site.data.pageBySlug, { slug });
-      if (page === null) return html(notFoundPage(site, url.pathname), 404);
+      if (page === null) {
+        // A corrected address: send the old one on, for good.
+        const moved = await ctx.runQuery(internal.site.data.currentSlugFor, { slug });
+        if (moved !== null) {
+          return new Response(null, {
+            status: 301,
+            headers: { Location: `/recalls/${moved}${asMarkdown ? ".md" : ""}`, "Cache-Control": "public, max-age=86400" },
+          });
+        }
+        return notFound(site, req, url.pathname);
+      }
       if (asMarkdown || wantsMarkdown(req)) {
         return text(recallMarkdown(site, page.slug, page.recall), "text/markdown; charset=utf-8", PAGE_CACHE, {
           // The HTML page is the one to index; this twin is for agents.
@@ -446,7 +456,7 @@ export function registerSiteRoutes(http: HttpRouter): void {
       const url = new URL(req.url);
       const slug = url.pathname.slice("/guides/".length).replace(/\/+$/, "");
       const guide = GUIDES.find((g) => g.slug === slug);
-      if (guide === undefined) return html(notFoundPage(site, url.pathname), 404);
+      if (guide === undefined) return notFound(site, req, url.pathname);
       return html(guidePage(site, guide), 200, "public, max-age=900");
     }),
   });
@@ -475,8 +485,10 @@ export function registerSiteRoutes(http: HttpRouter): void {
       const email = (form.get("email") ?? "").trim().toLowerCase().slice(0, 200);
       const message = (form.get("message") ?? "").trim().slice(0, 4000);
       const topic = (form.get("topic") ?? "general").trim().slice(0, 40).replace(/[^a-z]/g, "") || "general";
+      // A relative Location keeps the visitor on whichever host they used.
+      const thanks = () => new Response(null, { status: 303, headers: { Location: "/contact?sent=1", "Cache-Control": "no-store" } });
       // Honeypot: real people never see this field. Pretend it worked.
-      if ((form.get("website") ?? "") !== "") return Response.redirect(`${new URL(req.url).origin}/contact?sent=1`, 303);
+      if ((form.get("website") ?? "") !== "") return thanks();
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || message.length < 10) {
         return html(
           contactPage(site, {
@@ -495,7 +507,7 @@ export function registerSiteRoutes(http: HttpRouter): void {
           429,
         );
       }
-      return Response.redirect(`${new URL(req.url).origin}/contact?sent=1`, 303);
+      return thanks();
     }),
   });
 
@@ -572,7 +584,12 @@ export function registerSiteRoutes(http: HttpRouter): void {
           `Find the id with ${site.origin}/api/v1/recalls?q=<product>: it is the "id" field of each result.`,
         );
       if (slug === null || !SLUG_RE.test(slug)) return missing();
-      const page = await ctx.runQuery(internal.site.data.pageBySlug, { slug });
+      let page = await ctx.runQuery(internal.site.data.pageBySlug, { slug });
+      if (page === null) {
+        // An id from before its address was corrected still resolves.
+        const moved = await ctx.runQuery(internal.site.data.currentSlugFor, { slug });
+        if (moved !== null) page = await ctx.runQuery(internal.site.data.pageBySlug, { slug: moved });
+      }
       if (page === null) return missing();
       return json(recallJson(site, { slug: page.slug, recall: page.recall }));
     }),

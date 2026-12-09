@@ -14,9 +14,16 @@ const API_BASE = "https://api.agentmail.to/v0";
  * accounts) mail addressed to the account's OWN address — sign-in codes and
  * recall alerts — is not allowlisted: the recipient asked for it.
  */
+/** Exactly one bare address: no display name, no list, no whitespace. */
+const SINGLE_ADDRESS_RE = /^[^\s@,;:<>()"'\\]+@[^\s@,;:<>()"'\\]+\.[^\s@,;:<>()"'\\]+$/;
+
 export function isAllowedRecipient(email: string): boolean {
   const raw = env.ALLOWED_RECIPIENTS ?? "";
   const normalized = email.trim().toLowerCase();
+  // An @domain entry is matched by suffix, so "stranger@evil.example,
+  // x@allowed.example" must never count as an allowed.example address:
+  // anything that is not one plain address is refused outright.
+  if (!SINGLE_ADDRESS_RE.test(normalized)) return false;
   // A plus-alias of an allowed address is the same mailbox — canonicalize so
   // recalldesk+test@… matches an exact recalldesk@… entry.
   const canonical = normalized.replace(/\+[^@]*@/, "@");

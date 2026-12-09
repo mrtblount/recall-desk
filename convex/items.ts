@@ -1,4 +1,5 @@
 import { getAuthUserId } from "@convex-dev/auth/server";
+import { paginationOptsValidator, paginationResultValidator } from "convex/server";
 import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
@@ -284,19 +285,36 @@ export const backfillSearchText = internalMutation({
   },
 });
 
-/** The signed-in user's ACTIVE watched items, newest first. */
+/** The signed-in user's ACTIVE watched items, newest first, capped at 100.
+ * Kept for app bundles that predate myItemsPage. Reads through the status
+ * index, so dismissed rows can never crowd active ones out of the window. */
 export const myItems = query({
   args: {},
   returns: v.array(schema.doc("items")),
   handler: async (ctx) => {
     const userId = await getAuthUserId(ctx);
     if (userId === null) return [];
-    const rows = await ctx.db
+    return await ctx.db
       .query("items")
-      .withIndex("by_userId", (q) => q.eq("userId", userId))
+      .withIndex("by_userId_and_status", (q) => q.eq("userId", userId).eq("status", "active"))
       .order("desc")
       .take(100);
-    return rows.filter((r) => r.status === "active");
+  },
+});
+
+/** The same list in pages, so a desk of any size can be read to the end and
+ * every item on it can be removed. */
+export const myItemsPage = query({
+  args: { paginationOpts: paginationOptsValidator },
+  returns: paginationResultValidator(schema.doc("items")),
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (userId === null) return { page: [], isDone: true, continueCursor: "" };
+    return await ctx.db
+      .query("items")
+      .withIndex("by_userId_and_status", (q) => q.eq("userId", userId).eq("status", "active"))
+      .order("desc")
+      .paginate(args.paginationOpts);
   },
 });
 

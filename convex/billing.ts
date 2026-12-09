@@ -43,6 +43,11 @@ const ENTITLED_STATUSES = new Set(["active", "trialing", "past_due"]);
 
 const NOT_OPEN = "Plus is not open for sign-ups yet. Check back shortly.";
 
+/** Stripe subscription states that mean "this customer is already buying or
+ * has bought": a new checkout on top of one of these would double-bill.
+ * "incomplete" is a first payment still being confirmed. */
+const BLOCKS_NEW_CHECKOUT = new Set(["active", "trialing", "past_due", "incomplete", "unpaid", "paused"]);
+
 type ReadCtx = Pick<QueryCtx, "runQuery" | "db">;
 
 async function entitledSubscription(ctx: Pick<QueryCtx, "runQuery">, userId: Id<"users">) {
@@ -223,7 +228,8 @@ export const startCheckout = action({
     if (who === null) throw new ConvexError("Sign in to your desk first.");
     if (who.plan === "plus") throw new ConvexError("Your desk is already on Plus.");
 
-    const prices = await stripe().prices.list({
+    const client = stripe();
+    const prices = await client.prices.list({
       lookup_keys: [PLUS_LOOKUP_KEY[args.interval]],
       active: true,
       limit: 1,
@@ -237,6 +243,15 @@ export const startCheckout = action({
       userId,
       email: who.email ?? undefined,
     });
+    // Ask Stripe itself, not our mirror: if the webhook for a payment made a
+    // minute ago is late (or failing), the mirror still says Free, and a
+    // second checkout would bill the same person twice.
+    const held = await client.subscriptions.list({ customer: customer.customerId, status: "all", limit: 20 });
+    if (held.data.some((sub) => BLOCKS_NEW_CHECKOUT.has(sub.status))) {
+      throw new ConvexError(
+        "This desk already has a Plus subscription. If you have just paid, it can take a minute to show here; you do not need to pay again.",
+      );
+    }
     const origin = returnOrigin();
     const session = await stripeClient.createCheckoutSession(ctx, {
       priceId: price.id,

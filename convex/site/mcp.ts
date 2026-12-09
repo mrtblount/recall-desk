@@ -147,7 +147,11 @@ async function callTool(ctx: ActionCtx, site: SiteCtx, name: string, args: Recor
   if (name === "get_recall") {
     const slug = typeof args.id === "string" ? slugFromIdOrUrl(args.id) : "";
     if (slug === "") return toolError("id is required: the id from search_recalls, or a Recall Desk recall URL.");
-    const page = await ctx.runQuery(internal.site.data.pageBySlug, { slug });
+    let page = await ctx.runQuery(internal.site.data.pageBySlug, { slug });
+    if (page === null) {
+      const moved: string | null = await ctx.runQuery(internal.site.data.currentSlugFor, { slug });
+      if (moved !== null) page = await ctx.runQuery(internal.site.data.pageBySlug, { slug: moved });
+    }
     if (page === null) return toolError(`No recall has the id "${slug}". Use search_recalls to find it.`);
     return {
       content: [{ type: "text", text: recallMarkdown(site, page.slug, page.recall) }],

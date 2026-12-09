@@ -7,7 +7,12 @@ import schema from "../schema";
 
 /** Contact-form intake. Stored first, then forwarded by email if possible. */
 
-const MAX_PER_HOUR = 20;
+/** A global brake on stored messages. It is a brake on storage, not on
+ * email (forwarding has its own daily cap below), so it can afford to be
+ * roomy: the form is public and has no sender identity to limit by. */
+const MAX_PER_HOUR = 60;
+/** One address repeating itself should not use up everyone's hour. */
+const MAX_PER_ADDRESS_PER_HOUR = 5;
 /** Forwards are emails, and email is a small shared daily allowance that
  * sign-in codes also draw on. Past this many in 24 hours a message is still
  * stored, just not forwarded, so the form can never be used to use up the
@@ -26,6 +31,7 @@ export const submit = internalMutation({
     // A global brake, not a per-sender one: the form is public and each
     // forward spends one email from a small daily allowance.
     if (recent.length > MAX_PER_HOUR) return "busy";
+    if (recent.filter((m) => m.email === args.email).length >= MAX_PER_ADDRESS_PER_HOUR) return "busy";
     const id = await ctx.db.insert("contactMessages", {
       email: args.email,
       topic: args.topic,

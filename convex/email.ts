@@ -133,6 +133,9 @@ export const onMessageReceived = internalMutation({
       classification,
       itemIdsCreated: [],
       error: note,
+      // The extraction below costs a model call whatever it finds, so this
+      // row keeps counting toward the daily cap even if it is reclassified.
+      spentExtraction: classification === "receipt" ? true : undefined,
     });
 
     if (classification === "receipt" && userId !== null) {

@@ -5,7 +5,7 @@ import type { FunctionReturnType } from "convex/server";
 import { api } from "../convex/_generated/api";
 import type { Doc, Id } from "../convex/_generated/dataModel";
 import { FREE_ITEM_LIMIT, PLUS_ITEM_LIMIT, PLUS_PRICE_USD, type BillingInterval } from "../convex/plans";
-import { displayTitle } from "../convex/site/text";
+import { displayTitle, hazardShort as hazardLine } from "../convex/site/text";
 import heroCollage from "./assets/hero-collage.webp";
 import { ImagePrepError, prepareReceiptImage } from "./lib/imagePrep";
 import { mailtoHref } from "./lib/mailto";
@@ -40,11 +40,8 @@ function timeAgo(ts: number, now: number): string {
   return `${Math.round(hours / 24)} days ago`;
 }
 
-/** First clause of the (often long) official hazard text, for the card line. */
-function hazardShort(hazard: string): string {
-  const first = hazard.split(/(?<=[.!?])\s/)[0] ?? hazard;
-  return first.length > 110 ? `${first.slice(0, 109)}…` : first;
-}
+/** First sentence of the (often long) official hazard text, for the card line. */
+const hazardShort = (hazard: string) => hazardLine(hazard, 110);
 
 function remedyLabel(recall: Recall): string {
   return recall.remedyOptions.length > 0
@@ -327,8 +324,16 @@ function PlanCard({ plan }: { plan: PlanInfo | null | undefined }) {
           {intent.upgrade !== null && checkout.busy !== null && (
             <p className="plan-note" role="status">Taking you to checkout…</p>
           )}
-          <UpgradeButtons plan={plan} checkout={checkout} />
-          {plan.billingReady && <p className="plan-note"><a href="/pricing">Compare plans</a> · Cancel any time</p>}
+          {/* Just back from paying: Stripe's confirmation is on its way, so
+              there is nothing to buy again. */}
+          {intent.checkout === "success" ? (
+            <p className="plan-note">This page updates by itself. You do not need to pay again.</p>
+          ) : (
+            <>
+              <UpgradeButtons plan={plan} checkout={checkout} />
+              {plan.billingReady && <p className="plan-note"><a href="/pricing">Compare plans</a> · Cancel any time</p>}
+            </>
+          )}
           {/* A past subscriber keeps access to their invoices and card details. */}
           {plan.canManageBilling && (
             <p className="plan-note">
@@ -757,14 +762,18 @@ function DeskSignedIn({ desk, autoFocusPhoto, onOpenRemedy, onOpenClaim, onSampl
   onSampleClaim: () => void;
   onSignOut: () => void;
 }) {
-  const items = useQuery(api.items.myItems);
+  const {
+    results: items,
+    status: itemsStatus,
+    loadMore: loadMoreItems,
+  } = usePaginatedQuery(api.items.myItemsPage, {}, { initialNumItems: 12 });
   const dismissItem = useMutation(api.items.dismissItem);
   const matches = useQuery(api.match.myMatches);
   const dismissMatch = useMutation(api.match.dismissMatch);
   const claims = useQuery(api.claims.myClaims);
   const plan = useQuery(api.billing.myPlan);
   const matchCount = matches?.length ?? desk.matchesCount;
-  const itemCount = desk.itemsCount > 100 ? "100+" : String(items?.length ?? desk.itemsCount);
+  const itemCount = desk.itemsCount > 100 ? "100+" : String(desk.itemsCount);
 
   return (
     <>
@@ -887,14 +896,14 @@ function DeskSignedIn({ desk, autoFocusPhoto, onOpenRemedy, onOpenClaim, onSampl
           )}
           <section className="desk-section" aria-labelledby="items-label">
             <span className="detail-label" id="items-label">Watched items · {itemCount}</span>
-            {items === undefined ? (
+            {itemsStatus === "LoadingFirstPage" ? (
               <p className="dialog-muted">Loading…</p>
             ) : items.length === 0 ? (
-              <p className="desk-empty">Nothing watched yet — add a receipt on the left.</p>
+              <p className="desk-empty">Nothing watched yet — add your first item with the form on this page.</p>
             ) : (
               <>
                 <ul className="sample-timeline">
-                  {items.slice(0, 12).map((item) => (
+                  {items.map((item) => (
                     <li key={item._id}>
                       <span aria-hidden="true">▤</span>
                       <div>
@@ -930,9 +939,12 @@ function DeskSignedIn({ desk, autoFocusPhoto, onOpenRemedy, onOpenClaim, onSampl
                     </li>
                   ))}
                 </ul>
-                {items.length > 12 && (
-                  <p className="dialog-muted">+{items.length - 12} more items on your desk.</p>
+                {itemsStatus === "CanLoadMore" && (
+                  <div className="load-more-row">
+                    <button className="button button--outline" onClick={() => loadMoreItems(24)}>Show more items</button>
+                  </div>
                 )}
+                {itemsStatus === "LoadingMore" && <p className="dialog-muted">Loading more…</p>}
               </>
             )}
           </section>

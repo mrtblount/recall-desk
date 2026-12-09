@@ -5,9 +5,12 @@ import {
   displayTitle,
   firstClause,
   hazardShort,
+  mdBlock,
+  mdInline,
   monthKeysBetween,
   monthRange,
   recallSlug,
+  sentenceEnd,
   slugify,
   unitsLabel,
 } from "./text";
@@ -124,5 +127,78 @@ describe("slugFromIdOrUrl", () => {
     expect(slugFromIdOrUrl("foo-cpsc-1")).toBe("foo-cpsc-1");
     expect(slugFromIdOrUrl("https://www.recalldesk.store/recalls/foo-cpsc-1")).toBe("foo-cpsc-1");
     expect(slugFromIdOrUrl("https://www.recalldesk.store/recalls/foo-cpsc-1.md?utm=x#top")).toBe("foo-cpsc-1");
+  });
+});
+
+describe("sentences and abbreviations", () => {
+  test("a period after an initial or an abbreviation does not end the sentence", () => {
+    expect(hazardShort("The ground beef may be contaminated with E. coli O157:H7. Consumers should not eat it.")).toBe(
+      "The ground beef may be contaminated with E. coli O157:H7.",
+    );
+    expect(hazardShort("Class I — Product may contain Salmonella spp. contamination. Do not eat.")).toBe(
+      "Class I — Product may contain Salmonella spp. contamination.",
+    );
+    expect(hazardShort("Sold by Acme Inc. and U.S. distributors in 16 oz. bags. Return it.")).toBe(
+      "Sold by Acme Inc. and U.S. distributors in 16 oz. bags.",
+    );
+    expect(hazardShort("It can overheat! Stop using it.")).toBe("It can overheat!");
+    expect(hazardShort("No sentence end here")).toBe("No sentence end here");
+  });
+  test("sentenceEnd returns -1 when every period is an abbreviation", () => {
+    expect(sentenceEnd("Dr. Smith's No. 5 tonic")).toBe(-1);
+    expect(sentenceEnd("One. Two.")).toBe(4);
+  });
+  test("an FDA headline is not cut at an abbreviation", () => {
+    expect(firstClause("Dr. Smith's Herbal Tonic, 8 fl. oz. bottle; UPC 1234")).toBe("Dr. Smith's Herbal Tonic");
+    expect(
+      displayTitle({
+        source: "fda",
+        title: "x",
+        productDesc: "St. Ives Apricot Scrub (6 oz. tube), Lot 44",
+        brandNames: ["Unilever"],
+      }),
+    ).toBe("St. Ives Apricot Scrub recalled by Unilever");
+    expect(recallSlug({ source: "fda", sourceId: "F-1-2027", title: "x", productDesc: "Dr. Smith's Tonic. Net wt 8 oz.", brandNames: ["Acme"] })).toBe(
+      "dr-smiths-tonic-recalled-by-acme-fda-f-1-2027",
+    );
+  });
+});
+
+describe("markdown escaping", () => {
+  test("crawled text cannot form a link, a tag or a code span", () => {
+    expect(mdInline("Evil](https://evil.example) [x")).toBe("Evil\\](https://evil.example) \\[x");
+    expect(mdInline("a <script>alert(1)</script> `b` \\ c")).toBe("a \\<script\\>alert(1)\\</script\\> \\`b\\` \\\\ c");
+    expect(mdInline("  spaced \n out  ")).toBe("spaced out");
+    expect(mdBlock("one\n\n\n\ntwo [x](y)")).toBe("one\n\ntwo \\[x\\](y)");
+  });
+});
+
+describe("the name of an FDA product", () => {
+  const name = (productDesc: string, firm: string) =>
+    displayTitle({ source: "fda", title: "x", productDesc, brandNames: [firm] });
+  test("titles and initials lead into the name", () => {
+    expect(name("Dr. Praeger's California Veggie Burgers, 10 oz box", "Dr. Praeger's")).toBe(
+      "Dr. Praeger's California Veggie Burgers recalled by Dr. Praeger's",
+    );
+    expect(name("Mrs. Butterworth's Original Pancakes; 12 ct", "Pinnacle Foods")).toBe(
+      "Mrs. Butterworth's Original Pancakes recalled by Pinnacle Foods",
+    );
+    expect(name("J. Higgs Loaded Bacon Cheddar Potato Chips (7.75 oz)", "Saratoga")).toBe(
+      "J. Higgs Loaded Bacon Cheddar Potato Chips recalled by Saratoga",
+    );
+    expect(name("Man Fon Inc. Won Ton Wrappers Extra Thin, 5 lb case", "Man Fon Inc")).toBe(
+      "Man Fon Inc. Won Ton Wrappers Extra Thin recalled by Man Fon Inc",
+    );
+  });
+  test("a unit ends the name only once there is a name", () => {
+    expect(name("28 oz. Gatorade Lemon Lime; Gatorade Orange", "PepsiCo")).toBe(
+      "28 oz. Gatorade Lemon Lime recalled by PepsiCo",
+    );
+    expect(name("Prolon Everyday Apulian Almond Cocoa Spread Net Wt. 8.47 oz. Product is packaged in a jar.", "L-Nutra")).toBe(
+      "Prolon Everyday Apulian Almond Cocoa Spread Net Wt. 8.47 oz recalled by L-Nutra",
+    );
+    expect(name("Jalapeno Ranch packed in 16 oz. glass jars, 12 per case", "Jaime's")).toBe(
+      "Jalapeno Ranch packed in 16 oz. glass jars recalled by Jaime's",
+    );
   });
 });

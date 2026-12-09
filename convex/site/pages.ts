@@ -7,6 +7,8 @@ import {
   isoDate,
   LIVE_SOURCES,
   longDate,
+  mdBlock,
+  mdInline,
   monthKey,
   monthLabel,
   monthRange,
@@ -264,29 +266,32 @@ ${watchCard()}
   return renderPage(meta, body);
 }
 
-/** The same recall as markdown: cheap for agents to read and quote. */
+/** The same recall as markdown: cheap for agents to read and quote. Every
+ * crawled string goes through mdInline / mdBlock, so the only links in the
+ * output are the ones written here. URLs are printed bare, never as
+ * [text](url), so a URL can not close a link either. */
 export function recallMarkdown(site: SiteCtx, slug: string, recall: Recall): string {
   const title = displayTitle(recall);
   const official = safeUrl(recall.url);
   const remedy = safeUrl(recall.remedyUrl);
   const units = recall.unitsText ? unitsLabel(recall.unitsText) : "";
   const lines: string[] = [
-    `# ${title}`,
+    `# ${mdInline(title)}`,
     "",
     `- Agency: ${SOURCE_LABEL[recall.source]} (${SOURCE_NAME[recall.source]})`,
-    `- ${recall.source === "fsis" ? "Notice" : "Recall"} number: ${recall.sourceId}`,
+    `- ${recall.source === "fsis" ? "Notice" : "Recall"} number: ${mdInline(recall.sourceId)}`,
     `- Published: ${isoDate(recall.publishedAt)}`,
     `- Status: ${statusLabel(recall.status)}`,
   ];
-  if (recall.remedyOptions.length > 0) lines.push(`- Remedy offered: ${recall.remedyOptions.join(", ")}`);
-  if (units !== "") lines.push(`- ${recall.source === "fsis" ? "Distribution" : "Units"}: ${units}`);
-  if (recall.upcs.length > 0) lines.push(`- UPC: ${recall.upcs.slice(0, 12).join(", ")}`);
+  if (recall.remedyOptions.length > 0) lines.push(`- Remedy offered: ${mdInline(recall.remedyOptions.join(", "))}`);
+  if (units !== "") lines.push(`- ${recall.source === "fsis" ? "Distribution" : "Units"}: ${mdInline(units)}`);
+  if (recall.upcs.length > 0) lines.push(`- UPC: ${mdInline(recall.upcs.slice(0, 12).join(", "))}`);
   if (official !== null) lines.push(`- Official notice: ${official}`);
   if (remedy !== null) lines.push(`- Manufacturer remedy page: ${remedy}`);
   lines.push(`- Recall Desk page: ${site.origin}${recallPath(slug)}`);
   const block = (heading: string, text: string | undefined) => {
-    const body = (text ?? "").trim();
-    if (body !== "") lines.push("", `## ${heading}`, "", body.replace(/\r/g, "").replace(/\n{3,}/g, "\n\n"));
+    const body = mdBlock(text ?? "");
+    if (body !== "") lines.push("", `## ${heading}`, "", body);
   };
   block("Hazard", recall.hazard);
   block("What is recalled", [recall.productDesc, recall.description].filter((t, i, a) => t.trim() !== "" && a.indexOf(t) === i).join("\n\n"));

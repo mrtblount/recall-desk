@@ -6,6 +6,7 @@ import {
   displayTitle,
   isoDate,
   LIVE_SOURCES,
+  mdInline,
   noticeKind,
   SOURCE_LABEL,
   SOURCE_NAME,
@@ -53,7 +54,7 @@ export function recallJson(site: SiteCtx, { slug, recall }: Listed) {
 
 /** One line per recall for tool output an agent will read in context. */
 export function recallLine(site: SiteCtx, { slug, recall }: Listed): string {
-  return `- ${displayTitle(recall)} (${SOURCE_LABEL[recall.source]} ${recall.sourceId}, ${isoDate(recall.publishedAt)}, ${statusLabel(recall.status).toLowerCase()}). ${recallSummary(recall)} ${site.origin}${recallPath(slug)}`;
+  return `- ${mdInline(displayTitle(recall))} (${SOURCE_LABEL[recall.source]} ${mdInline(recall.sourceId)}, ${isoDate(recall.publishedAt)}, ${statusLabel(recall.status).toLowerCase()}). ${mdInline(recallSummary(recall))} ${site.origin}${recallPath(slug)}`;
 }
 
 /** RFC 9457 problem details, with a stable machine-readable `code`. */
@@ -215,7 +216,7 @@ ${LIVE_SOURCES.map((s) => `- [${SOURCE_LABEL[s]} recalls](${o}/recalls/${s}): ${
 
 ## Newest notices
 
-${data.latest.map((item) => `- [${displayTitle(item.recall)}](${o}${recallPath(item.slug)}.md): ${SOURCE_LABEL[item.recall.source]}, ${isoDate(item.recall.publishedAt)}`).join("\n")}
+${data.latest.map((item) => `- [${mdInline(displayTitle(item.recall))}](${o}${recallPath(item.slug)}.md): ${SOURCE_LABEL[item.recall.source]}, ${isoDate(item.recall.publishedAt)}`).join("\n")}
 
 ## About
 
@@ -259,7 +260,7 @@ ${LIVE_SOURCES.map((s) => `- [${SOURCE_LABEL[s]} recalls](${o}/recalls/${s}): ${
 
 ## Newest notices
 
-${data.latest.map((item) => `- [${displayTitle(item.recall)}](${o}${recallPath(item.slug)}): ${SOURCE_LABEL[item.recall.source]}, ${isoDate(item.recall.publishedAt)}`).join("\n")}
+${data.latest.map((item) => `- [${mdInline(displayTitle(item.recall))}](${o}${recallPath(item.slug)}): ${SOURCE_LABEL[item.recall.source]}, ${isoDate(item.recall.publishedAt)}`).join("\n")}
 
 ## For developers and agents
 

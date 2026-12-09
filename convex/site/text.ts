@@ -57,10 +57,85 @@ type TitleFields = {
   brandNames: string[];
 };
 
+/** Abbreviations that lead into the words after them: a period here never
+ * ends anything ("Dr. Praeger's", "Park St. Deli", "Acme Inc. Recalls"). */
+const NAME_ABBREVIATIONS = new Set([
+  "dr", "mr", "mrs", "ms", "st", "jr", "sr", "no", "inc", "co", "corp", "ltd", "llc", "vs", "etc",
+  "approx", "dept", "est", "mfg", "dist", "wt", "spp", "u.s", "e.g", "i.e", "a.m", "p.m",
+]);
+/** Units. "16 oz. bags" runs on, but "Net Wt. 20 oz. Product is packed…"
+ * ends the name of the thing: see clauseStop. */
+const UNIT_ABBREVIATIONS = new Set(["oz", "lb", "lbs", "fl", "ct", "pkg", "qt", "gal", "ml", "mg", "kg"]);
+
+type Stop = { at: number; word: string; next: string };
+
+/** Every period that is followed by a space, with the word before it and
+ * the first character after it. */
+function* periodStops(text: string): Generator<Stop> {
+  const stops = /\.(?=\s)/g;
+  for (let m = stops.exec(text); m !== null; m = stops.exec(text)) {
+    yield {
+      at: m.index,
+      word: (/([A-Za-z][A-Za-z.]*)$/.exec(text.slice(0, m.index))?.[1] ?? "").toLowerCase(),
+      next: text.slice(m.index + 1).trimStart()[0] ?? "",
+    };
+  }
+}
+
+const startsLower = (ch: string) => ch !== "" && ch !== ch.toUpperCase();
+
+/**
+ * Index just past the first real end of a sentence, or -1. Recall text is
+ * full of periods that end nothing: "E. coli", "Dr. Smith's", "16 oz. bags",
+ * "U.S. distributors", "Salmonella spp. contamination". A period counts only
+ * when it is not after a single letter or a known abbreviation, and the next
+ * word does not start in lower case.
+ */
+export function sentenceEnd(text: string): number {
+  const bang = text.search(/[!?](?=\s)/);
+  for (const stop of periodStops(text)) {
+    if (bang !== -1 && bang < stop.at) break;
+    if (stop.word.length === 1) continue;
+    if (NAME_ABBREVIATIONS.has(stop.word) || UNIT_ABBREVIATIONS.has(stop.word)) continue;
+    if (startsLower(stop.next)) continue;
+    return stop.at + 1;
+  }
+  return bang === -1 ? -1 : bang + 1;
+}
+
+/**
+ * Where the NAME of a product ends in an FDA product description, or -1.
+ * Like sentenceEnd, except that a unit does end the name once there is a
+ * name to end: "Almond Cocoa Spread Net Wt. 8.47 oz. Product is packaged…"
+ * stops after "oz", while "28 oz. Gatorade Lemon Lime" and "16 oz. glass
+ * jars" run on.
+ */
+function clauseStop(text: string): number {
+  for (const stop of periodStops(text)) {
+    if (stop.word.length === 1) continue;
+    if (NAME_ABBREVIATIONS.has(stop.word)) continue;
+    if (startsLower(stop.next)) continue;
+    if (UNIT_ABBREVIATIONS.has(stop.word) && stop.at < 25) continue;
+    return stop.at + 1;
+  }
+  return -1;
+}
+
 /** First clause of a long product description, without packaging detail. */
 export function firstClause(text: string, maxLength = 90): string {
   const flat = text.replace(/\s+/g, " ").trim();
-  const clause = flat.split(/(?<=[.;])\s|,\s(?=\d)|\s-\s|\s\(/)[0] ?? flat;
+  // The clause ends at whichever comes first: a real sentence end, a
+  // semicolon, a comma before a number ("…, 16 oz"), a spaced dash, or an
+  // opening bracket.
+  const semicolon = flat.search(/;\s/);
+  const cuts = [
+    clauseStop(flat),
+    semicolon === -1 ? -1 : semicolon + 1,
+    flat.search(/,\s(?=\d)/),
+    flat.search(/\s-\s/),
+    flat.search(/\s\(/),
+  ].filter((i) => i > 0);
+  const clause = cuts.length > 0 ? flat.slice(0, Math.min(...cuts)) : flat;
   if (clause.length <= maxLength) return clause.replace(/[.,;:]+$/, "");
   const cut = clause.slice(0, maxLength);
   const lastSpace = cut.lastIndexOf(" ");
@@ -93,7 +168,8 @@ export function recallSlug(recall: TitleFields & { sourceId: string }): string {
 /** First sentence of the (often long) hazard text. */
 export function hazardShort(hazard: string, maxLength = 160): string {
   const flat = hazard.replace(/\s+/g, " ").trim();
-  const first = flat.split(/(?<=[.!?])\s/)[0] ?? flat;
+  const end = sentenceEnd(flat);
+  const first = end === -1 ? flat : flat.slice(0, end);
   return first.length > maxLength ? `${first.slice(0, maxLength - 1).trimEnd()}…` : first;
 }
 
@@ -183,4 +259,24 @@ export function unitsLabel(unitsText: string): string {
   return /^(about|approximately)?[\s\d.,]*\d\s*(million|billion)?$/i.test(trimmed)
     ? `${trimmed} units`
     : trimmed;
+}
+
+
+/**
+ * Crawled text going into markdown (the .md pages, llms.txt, MCP results).
+ * Square brackets, angle brackets, backticks and backslashes are escaped so
+ * a title can never form a link, an HTML tag or a code span of its own: the
+ * only links in our markdown are the ones our templates write.
+ */
+export function mdInline(text: string): string {
+  return text.replace(/\s+/g, " ").trim().replace(/[\\\[\]<>`]/g, (c) => `\\${c}`);
+}
+
+/** The same for a block of text: line breaks kept, runs of blank lines collapsed. */
+export function mdBlock(text: string): string {
+  return text
+    .replace(/\r/g, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim()
+    .replace(/[\\\[\]<>`]/g, (c) => `\\${c}`);
 }
