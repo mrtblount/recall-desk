@@ -12,7 +12,7 @@
 - **Auth:** Convex Auth
 - **AI models:** gpt-5.6-luna (receipt extraction incl. vision, match adjudication, remedy extraction, claim drafting; terra staged for escalation)
 - **Started:** 2026-08-30T06:30:40Z
-- **Last updated:** 2026-12-09T08:04:53Z
+- **Last updated:** 2026-12-09T08:22:37Z
 
 ## What this is
 
@@ -350,5 +350,11 @@ Verified: 277 tests pass. On production: the headline check reported the same tw
 
 Convex features: internal actions that page through internal queries and write through the normal mutation (`convex/crawl/cpsc.ts`), an index on a derived field to catch duplicates at write time (`convex/schema.ts`), scheduled functions (the self-rescheduling backfill), HTTP actions, tests with convex-test (`convex/sitePages.test.ts`).
 
-### 2026-12-09 - 8607725 (a backfill for a service having a bad day)
-The CPSC service came back an hour later, in a state worth designing for: it answered sixteen requests in a row, then took twenty seconds a request, then stopped answering, then returned its error record again. It did confirm the two things the earlier entry had to assume: it sends "26554" for the notice's 26-554, and it has withdrawn the duplicate records it had listed (asking for one now returns nothing), so those rows will simply never get a number. The backfill in `convex/crawl/cpsc.ts` was reworked for that: a request gives up after 25 seconds and is tried three times; a record that gets no answer is left for the next run and the run goes on, stopping only after three in a row; whatever was read is stored before anything else; a run hands over to a new one after five minutes so it cannot hit the action time limit; and a failure leaves exactly one retry waiting, found by reading `_scheduled_functions`, however many times the job is started by hand. The regular two-hourly feed uses the same request helper. Verified: 281 tests pass, three of them against a stubbed service that fails always, fails for one record, and withdraws a record. Not yet verified on production: the numbers themselves, which need the service to hold still.
+### 2026-12-09 - 0ebd174 (a backfill for a service having a bad day)
+The CPSC service came back an hour later in a state worth designing for, and it took four rounds of measuring to understand it. It answered sixteen requests in a row, then took twenty seconds a request, then stopped answering. The explanation, found by asking for the same record at two slightly different addresses: its database was down, and the service was replaying a stored copy of whatever it had last answered for the exact same address. An address answered earlier came back in 80 milliseconds; the same request with one more parameter waited 15 seconds and returned the service's error record. Stored failures are replayed the same way, so a record that failed once kept failing from the server while it "worked" from a laptop that had been luckier.
+
+While it was up it confirmed the two things the earlier entry had to assume: it sends "26554" for the notice's 26-554, and it has withdrawn the duplicate records it had listed (asking for one returns nothing), so those rows will never get a number.
+
+The backfill in `convex/crawl/cpsc.ts` was reworked for all of that. A request gives up after 20 seconds; the second try adds a parameter the service ignores, so it gets a fresh answer and not the stored failure. A record that gets no answer is left for the next run, and the run waits fifteen seconds before the next record so it steps past a burst of failures. Five in a row and the run stops and comes back in ten minutes, for two days. Whatever was read is stored before anything else. A run that is working hands over to a new one after five minutes so it cannot hit the action time limit; a run that is failing never hands straight over, or a dead service would be asked without a break. Exactly one retry is ever waiting, found by reading `_scheduled_functions`, however many times the job is started by hand. The two-hourly feed uses the same request helper.
+
+Verified: 281 tests pass, four of them against a stubbed service that always fails, fails for one record, withdraws a record, or fails twice and then answers. Not verified on production: the numbers themselves. The agency's database was still down when this was written, and the job is waiting for it.
