@@ -192,16 +192,23 @@ function serviceError(rec: unknown): string | null {
  * now and then (a 503, or its error record under HTTP 200), so a request is
  * tried up to three times, a few seconds apart, before the caller's run is
  * failed and left to its own retry.
+ *
+ * The service also replays a stored copy of whatever it last answered for
+ * the exact same address, failures included (measured 2026-12-09 with its
+ * database down: an address answered earlier came back in 80 ms, the same
+ * request with one more parameter waited 15 seconds and failed). So the
+ * second and third tries add a parameter the service ignores, which gets a
+ * fresh answer instead of the stored failure.
  */
-async function serviceRecords(url: string, timeoutMs: number): Promise<unknown[]> {
+async function serviceRecords(url: string, timeoutMs: number, tries = 3): Promise<unknown[]> {
   let failure = "no answer";
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < tries; attempt++) {
     if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 2000 * attempt));
     // The service can also accept a request and never answer it.
     const gaveUp = new AbortController();
     const timer = setTimeout(() => gaveUp.abort(), timeoutMs);
     try {
-      const res = await fetch(url, { signal: gaveUp.signal });
+      const res = await fetch(attempt === 0 ? url : `${url}&try=${attempt + 1}`, { signal: gaveUp.signal });
       if (!res.ok) {
         failure = `CPSC API returned ${res.status}`;
         continue;
@@ -629,7 +636,9 @@ export const backfillRecallNumbers = internalAction({
           }
           let json: unknown[];
           try {
-            json = await serviceRecords(`${API_BASE}&RecallID=${encodeURIComponent(sourceId)}`, 25_000);
+            // Two tries, 20 seconds each: with its database down the service
+            // takes 15 seconds to say so, and this run has five minutes.
+            json = await serviceRecords(`${API_BASE}&RecallID=${encodeURIComponent(sourceId)}`, 20_000, 2);
           } catch (error) {
             // One record failing is not the service being down: it answers
             // some requests and not others on a bad day. Leave this record
@@ -666,6 +675,13 @@ export const backfillRecallNumbers = internalAction({
       }
       if (docs.length > 0) await upsertInBatches(ctx, docs, 0, 5);
       if (outOfTime) {
+        if (failuresInARow > 0) {
+          // Out of time while the service was failing: that is a pause, not
+          // a hand-over, or a dead service would be asked without a break.
+          const next = await retryLater(null);
+          console.warn(`CPSC recall-number backfill: ${numbered} numbered, then no answers; ${next}`);
+          return tally(false, true);
+        }
         // The same page again: the rows that now have a number are no longer on it.
         await ctx.scheduler.runAfter(0, internal.crawl.cpsc.backfillRecallNumbers, { cursor, attempt });
         return tally(false, false);

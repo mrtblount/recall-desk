@@ -235,16 +235,21 @@ const SERVICE_ERROR = [
 
 test("CPSC: the service's own error reply fails the run instead of passing as an empty result", async () => {
   vi.useFakeTimers();
-  let asked = 0;
-  vi.stubGlobal("fetch", async () => {
-    asked++;
+  const asked: string[] = [];
+  vi.stubGlobal("fetch", async (url: string) => {
+    asked.push(new URL(url).search);
     return new Response(JSON.stringify(SERVICE_ERROR), { status: 200 });
   });
   const outcome = expect(fetchAndMapCpsc("2026-12-01")).rejects.toThrow(/reported a failure: Error retrieving Recalls/);
   await vi.runAllTimersAsync();
   await outcome;
-  // It asked again before giving up, and did not ask forever.
-  expect(asked).toBe(3);
+  // It asked again before giving up, did not ask forever, and asked the
+  // second and third time at an address the service has no stored answer for.
+  expect(asked).toEqual([
+    "?format=json&LastPublishDateStart=2026-12-01",
+    "?format=json&LastPublishDateStart=2026-12-01&try=2",
+    "?format=json&LastPublishDateStart=2026-12-01&try=3",
+  ]);
 });
 
 test("CPSC: a momentary failure is ridden out", async () => {

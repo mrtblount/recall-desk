@@ -670,8 +670,8 @@ test("a failing service pauses the backfill with one retry waiting, however ofte
   let asked = 0;
   const start = () => withClock(() => t.action(internal.crawl.cpsc.backfillRecallNumbers, {}));
   expect(await start()).toEqual({ fetched: 0, numbered: 0, notFound: 0, done: false, waitingOnService: true });
-  // Five records in a row without an answer (three tries each) and it stopped: the sixth was not asked for.
-  expect(asked).toBe(15);
+  // Five records in a row without an answer (two tries each) and it stopped: the sixth was not asked for.
+  expect(asked).toBe(10);
   expect(await t.query(internal.crawl.cpsc.backfillsWaiting, {})).toBe(1);
   // Started by hand a second time: still one retry waiting, not two.
   expect(await start()).toMatchObject({ done: false, waitingOnService: true });
