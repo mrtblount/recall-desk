@@ -1850,7 +1850,7 @@ export default function App() {
               <section className="hero" aria-labelledby="hero-heading">
                 <div className="hero-copy">
                   <p className="eyebrow"><span className="orange-square" aria-hidden="true" />A little less to worry about</p>
-                  <h1 id="hero-heading"><span>You bought it.</span><span>We watch it.</span></h1>
+                  <h1 id="hero-heading"><span>You bought it.</span>{" "}<span>We watch it.</span></h1>
                   <p className="hero-description">Recall alerts for the things you own. Add a receipt — photo, paste or email. We watch for recalls and draft your claim, ready to send.</p>
                   <div className="hero-ctas">
                     <button className="button button--orange" onClick={open("welcome")}>Watch my purchases <Arrow /></button>

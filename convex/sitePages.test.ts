@@ -42,7 +42,7 @@ test("a crawled recall gets its public page in the same write, and the slug surv
   let rows = await pages(t);
   expect(rows).toHaveLength(1);
   const slug = rows[0].slug;
-  expect(slug).toBe("acme-recalls-example-strollers-due-to-fall-hazard-cpsc-10949");
+  expect(slug).toBe("acme-recalls-example-strollers-cpsc-10949");
   expect(rows[0]).toMatchObject({ source: "cpsc", status: "active", publishedAt: Date.UTC(2026, 10, 3) });
   const firstUpdatedAt = rows[0].updatedAt;
 
@@ -81,8 +81,8 @@ test("two recalls whose headlines and numbers slugify alike still get different 
   });
   const slugs = (await pages(t)).map((r) => r.slug).sort();
   expect(new Set(slugs).size).toBe(2);
-  expect(slugs[0]).toBe("acme-recalls-example-strollers-due-to-fall-hazard-cpsc-f-12");
-  expect(slugs[1]).toBe("acme-recalls-example-strollers-due-to-fall-hazard-cpsc-f-12-2");
+  expect(slugs[0]).toBe("acme-recalls-example-strollers-cpsc-f-12");
+  expect(slugs[1]).toBe("acme-recalls-example-strollers-cpsc-f-12-2");
 });
 
 test("the backfill gives older recalls a page once and is safe to run again", async () => {
@@ -121,7 +121,7 @@ test("new and changed pages are pinged to IndexNow only where the key and the pu
   expect(jobs[0].args).toEqual([
     {
       paths: [
-        "/recalls/acme-recalls-example-strollers-due-to-fall-hazard-cpsc-10949",
+        "/recalls/acme-recalls-example-strollers-cpsc-10949",
         "/recalls/second-recall-cpsc-10950",
       ],
     },
@@ -314,16 +314,18 @@ test("a corrected address keeps its old one as a redirect target, and correcting
   expect(drift.drifted).toHaveLength(1);
 
   expect(await t.mutation(internal.site.data.restampDriftedBatch, { cursor: null })).toMatchObject({ restamped: 1 });
-  const fresh = "dr-praegers-california-veggie-burgers-recalled-by-dr-praegers-fda-f-0694-2025";
+  const fresh = "dr-praegers-california-veggie-burgers-fda-f-0694-2025";
   const rows = await pages(t);
   expect(rows).toHaveLength(1);
   expect(rows[0]).toMatchObject({ slug: fresh, recallId });
+  // The stored title is brought in line with the headline people see.
+  expect(rows[0].title).toBe("Dr. Praeger's California Veggie Burgers recalled by Dr. Praeger's Sensible Foods");
   // The old address resolves to the new one; an address that never existed resolves to nothing.
   expect(await t.query(internal.site.data.currentSlugFor, { slug: "dr-recalled-by-dr-praegers-sensible-foods-fda-f-0694-2025" })).toBe(fresh);
   expect(await t.query(internal.site.data.currentSlugFor, { slug: "never-was-fda-1" })).toBeNull();
   expect(await t.query(internal.site.data.pageBySlug, { slug: fresh })).not.toBeNull();
   // Idempotent.
-  expect(await t.mutation(internal.site.data.restampDriftedBatch, { cursor: null })).toMatchObject({ restamped: 0 });
+  expect(await t.mutation(internal.site.data.restampDriftedBatch, { cursor: null })).toMatchObject({ restamped: 0, retitled: 0 });
   expect((await t.query(internal.site.data.slugDrift, { cursor: null })).drifted).toHaveLength(0);
   expect(await t.run(async (ctx) => (await ctx.db.query("recallSlugAliases").collect()).length)).toBe(1);
 });

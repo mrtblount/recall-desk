@@ -1,0 +1,407 @@
+/// <reference types="vite/client" />
+import { convexTest } from "convex-test";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { internal } from "./_generated/api";
+import schema from "./schema";
+import { GUIDES, guidePage, guidesIndexPage } from "./site/guides";
+import { htmlToMarkdown } from "./site/markdown";
+import { archiveIndexPage, archiveMonthPage, hubPage, recallPage } from "./site/pages";
+import { tidyPath } from "./site/routes";
+import {
+  aboutPage,
+  contactPage,
+  developersPage,
+  mcpPage,
+  pricingPage,
+  privacyPage,
+  refundsPage,
+  termsPage,
+} from "./site/staticPages";
+import {
+  DESCRIPTION_MAX,
+  fitClause,
+  fitWords,
+  headlineLead,
+  recallSlug,
+  seoDescription,
+  seoTitle,
+  slugify,
+  TITLE_MAX,
+  unitsLabel,
+} from "./site/text";
+
+// What a search result and an answer engine see: titles, descriptions,
+// addresses, structured data and the markdown twins. convex-test resolves
+// modules relative to convex/, so this file lives at its root.
+const modules = import.meta.glob("./**/*.ts");
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.useRealTimers();
+});
+
+const site = { origin: "https://www.recalldesk.store", indexable: true };
+
+function recall(overrides: Record<string, unknown> = {}) {
+  return {
+    _id: "r1" as never,
+    _creationTime: 1,
+    source: "cpsc" as const,
+    sourceId: "11084",
+    url: "https://www.cpsc.gov/Recalls/2027/example",
+    title:
+      "Hunt Arsenal Recalls Climbing Stick Aiders Due to Risk of Serious Injury or Death from Fall Hazard; Violates Standard",
+    description: "This recall involves climbing stick aiders.",
+    brandNames: ["Hunt Arsenal LLC, of Texas"],
+    productDesc: "Hunt Arsenal climbing stick aiders",
+    upcs: [],
+    hazard:
+      "The recalled climbing stick aiders’ support rope can pull apart or break while in use, posing a risk of serious injury or death from a fall hazard. Stop using them.",
+    remedySummary: "Stop using the aiders and contact Hunt Arsenal for a repair.",
+    remedyOptions: ["Repair"],
+    unitsText: "About 8,280",
+    publishedAt: Date.UTC(2026, 11, 3),
+    lastSeenAt: Date.UTC(2026, 11, 9),
+    contentHash: "h",
+    status: "active" as const,
+    ...overrides,
+  };
+}
+
+const fda = (overrides: Record<string, unknown> = {}) =>
+  recall({
+    source: "fda",
+    sourceId: "D-0785-2026",
+    url: "https://www.fda.gov/safety/recalls",
+    title: "Levothyroxine Sodium Tablets, USP, 25 mcg, 90-count bottle",
+    productDesc: "Levothyroxine Sodium Tablets, USP, 25 mcg, 90-count bottle, Rx only",
+    brandNames: ["ACCORD HEALTHCARE, INC."],
+    hazard: "Class II — Subpotent Drug",
+    remedyOptions: [],
+    unitsText: "N/A",
+    publishedAt: Date.UTC(2026, 8, 2),
+    ...overrides,
+  });
+
+describe("fitWords", () => {
+  test("returns text that fits unchanged", () => {
+    expect(fitWords("Short and whole", 40)).toBe("Short and whole");
+  });
+  test("cuts at a word, never on a function word or punctuation, with one ellipsis", () => {
+    expect(fitWords("Bose Recalls Lithium-Ion Battery Packs for S1 Pro and S1 Pro+ Speaker Systems", 54)).toBe(
+      "Bose Recalls Lithium-Ion Battery Packs for S1 Pro…",
+    );
+    expect(fitWords("Tom Bumble Candy with Peanut & Chocolate Flakes", 30)).toBe("Tom Bumble Candy with Peanut…");
+  });
+  test("never doubles an ellipsis and never exceeds the limit", () => {
+    expect(fitWords("Already cut here…", 40)).toBe("Already cut here…");
+    for (const max of [10, 20, 33, 65]) {
+      const out = fitWords("One two three four five six seven eight nine ten eleven twelve thirteen", max);
+      expect(out.length).toBeLessThanOrEqual(max);
+      expect(out).not.toContain("……");
+    }
+  });
+});
+
+describe("fitClause", () => {
+  test("ends a long sentence at its last comma instead of mid-thought", () => {
+    expect(
+      fitClause("The rope can pull apart or break while in use, posing a risk of serious injury or death.", 60),
+    ).toBe("The rope can pull apart or break while in use.");
+  });
+});
+
+describe("headlineLead", () => {
+  test("keeps what was recalled and drops why", () => {
+    expect(headlineLead("Yucenan Recalls Sonew Hair Dryers Due to Risk of Shock; Violate Federal Regulations")).toBe(
+      "Yucenan Recalls Sonew Hair Dryers",
+    );
+    expect(headlineLead("Tyson Foods, Inc. Recalls Chicken Fritter Products due to Possible Contamination")).toBe(
+      "Tyson Foods Recalls Chicken Fritter Products",
+    );
+  });
+  test("shortens the boilerplate that hides the product", () => {
+    expect(headlineLead("FSIS Issues Public Health Alert for Raw Sirloin Beef Tip Product Due to E. coli")).toBe(
+      "FSIS Alert: Raw Sirloin Beef Tip Product",
+    );
+    expect(headlineLead("CPSC, Kidde Safety Announce Recall of Carbon Monoxide Alarms")).toBe(
+      "Kidde Safety Recall of Carbon Monoxide Alarms",
+    );
+  });
+});
+
+describe("recall addresses", () => {
+  test("name the thing and never trail off into the reason", () => {
+    expect(recallSlug(recall())).toBe("hunt-arsenal-recalls-climbing-stick-aiders-cpsc-11084");
+    expect(recallSlug(fda())).toBe("levothyroxine-sodium-tablets-usp-fda-d-0785-2026");
+  });
+  test("a cut never leaves a function word hanging", () => {
+    const slug = slugify("Century Packing Recalls Chicken Vienna Sausage Products Containing an Ineligible Ingredient", 64);
+    expect(slug.length).toBeLessThanOrEqual(64);
+    expect(slug).not.toMatch(/-(an|a|the|of|to|by|for|and|or|due|with)$/);
+  });
+});
+
+describe("recall page titles", () => {
+  test("fit in a search result and keep the product words whole", () => {
+    const title = seoTitle(recall(), "Recall Desk");
+    expect(title).toBe("Hunt Arsenal Recalls Climbing Stick Aiders (Dec 2026)");
+    expect(title.length).toBeLessThanOrEqual(TITLE_MAX);
+  });
+  test("carry the site name only when there is room", () => {
+    expect(seoTitle(recall({ title: "Butterball LLC Recalls Turkey Products Due to Salmonella", source: "fsis", sourceId: "030-2019", publishedAt: Date.UTC(2019, 2, 13) }), "Recall Desk")).toBe(
+      "Butterball Recalls Turkey Products (Mar 2019) | Recall Desk",
+    );
+  });
+  test("two FDA records for the same product and firm get different titles", () => {
+    const a = seoTitle(fda(), "Recall Desk");
+    const b = seoTitle(fda({ sourceId: "D-0776-2026" }), "Recall Desk");
+    expect(a).not.toBe(b);
+    expect(a).toContain("D-0785-2026");
+    expect(a.length).toBeLessThanOrEqual(TITLE_MAX);
+  });
+  test("an expanded FSIS recall is told apart from the original", () => {
+    const base = { source: "fsis", title: "Embutidos Fanguito, Inc. Recalls Pork Products Due to Misbranding", publishedAt: Date.UTC(2017, 5, 16) };
+    const original = seoTitle(recall({ ...base, sourceId: "074-2017" }), "Recall Desk");
+    const expanded = seoTitle(recall({ ...base, sourceId: "074-2017-EXP" }), "Recall Desk");
+    expect(original).not.toBe(expanded);
+    expect(expanded).toContain("expanded");
+  });
+  test("never exceed the limit, whatever the headline", () => {
+    const long = "A Very Long Company Name Incorporated Recalls An Extremely Long List Of Assorted Household Products And Accessories";
+    for (const source of ["cpsc", "fsis", "fda"] as const) {
+      const title = seoTitle(recall({ source, title: long, productDesc: long, sourceId: "X-0001-2026" }), "Recall Desk");
+      expect(title.length).toBeLessThanOrEqual(TITLE_MAX);
+      expect(title).not.toContain("……");
+    }
+  });
+});
+
+describe("recall page descriptions", () => {
+  test("say what can happen, what is offered, and the agency's own number and date", () => {
+    const text = seoDescription(recall());
+    expect(text).toBe(
+      "The recalled climbing stick aiders’ support rope can pull apart or break while in use. Remedy: repair. About 8,280 units. CPSC recall 11084, December 3, 2026.",
+    );
+    expect(text.length).toBeLessThanOrEqual(DESCRIPTION_MAX);
+  });
+  test("name the product for FDA records and never print a missing count", () => {
+    const text = seoDescription(fda());
+    expect(text).toContain("Levothyroxine Sodium Tablets, USP recalled by ACCORD HEALTHCARE, INC.");
+    expect(text).toContain("Class II: Subpotent Drug.");
+    expect(text).toContain("FDA recall D-0785-2026, September 2, 2026.");
+    expect(text).not.toContain("N/A");
+  });
+  test("differ between two records that share everything but their number", () => {
+    expect(seoDescription(fda())).not.toBe(seoDescription(fda({ sourceId: "D-0776-2026" })));
+  });
+  test("stay inside the limit for long text and survive an empty hazard", () => {
+    const wordy = "The product ".repeat(60);
+    expect(seoDescription(recall({ hazard: wordy })).length).toBeLessThanOrEqual(DESCRIPTION_MAX);
+    const empty = seoDescription(recall({ hazard: "" }));
+    expect(empty.startsWith(".")).toBe(false);
+    expect(empty).toContain("Hunt Arsenal Recalls Climbing Stick Aiders");
+  });
+});
+
+test("unitsLabel says nothing when the agency gave no count", () => {
+  for (const blank of ["N/A", "n/a", "NA", "Unknown", "None", "-"]) expect(unitsLabel(blank)).toBe("");
+  expect(unitsLabel("About 8,280")).toBe("About 8,280 units");
+});
+
+// ---- every page, as a crawler reads it -----------------------------------
+
+function head(html: string) {
+  const meta = (name: string) =>
+    new RegExp(`<meta (?:name|property)="${name}" content="([^"]*)"`).exec(html)?.[1] ?? null;
+  return {
+    title: (/<title>([^<]*)<\/title>/.exec(html)?.[1] ?? "").replace(/&amp;/g, "&").replace(/&#39;/g, "'"),
+    description: (meta("description") ?? "").replace(/&amp;/g, "&").replace(/&#39;/g, "'"),
+    canonical: /<link rel="canonical" href="([^"]*)"/.exec(html)?.[1] ?? null,
+    ogImage: meta("og:image"),
+    ogAlt: meta("og:image:alt"),
+    ogWidth: meta("og:image:width"),
+    h1s: (html.match(/<h1\b/g) ?? []).length,
+    headings: [...html.slice(html.indexOf("<main")).matchAll(/<(h[1-6])\b/g)].map((m) => Number(m[1][1])),
+    ld: [...html.matchAll(/<script type="application\/ld\+json">(.*?)<\/script>/gs)].map((m) => JSON.parse(m[1])),
+  };
+}
+
+const listed = (r: ReturnType<typeof recall>, slug: string) => ({ slug, recall: r as never });
+
+const everyPage: Array<[string, string]> = [
+  ["pricing", pricingPage(site, { plusOpen: true })],
+  ["about", aboutPage(site, { recallsTracked: 2457 })],
+  ["developers", developersPage(site)],
+  ["mcp", mcpPage(site)],
+  ["terms", termsPage(site)],
+  ["privacy", privacyPage(site)],
+  ["refunds", refundsPage(site)],
+  ["contact", contactPage(site, {})],
+  ["guides", guidesIndexPage(site)],
+  ...GUIDES.map((g): [string, string] => [`guide ${g.slug}`, guidePage(site, g)]),
+  [
+    "hub all",
+    hubPage(site, { source: null, items: [listed(recall(), "a-cpsc-1")], months: ["2026-12"], recallsTracked: 2457, lastCrawlAt: Date.UTC(2026, 11, 9) }),
+  ],
+  ...(["cpsc", "fda", "fsis"] as const).map((source): [string, string] => [
+    `hub ${source}`,
+    hubPage(site, { source, items: [listed(recall(), "a-cpsc-1")], months: ["2026-12"], recallsTracked: 2457, lastCrawlAt: null }),
+  ]),
+  ["archive", archiveIndexPage(site, ["2026-12", "2026-11"])],
+  [
+    "archive month",
+    archiveMonthPage(site, {
+      key: "2026-12", year: 2026, month: 12, months: ["2026-12"],
+      rows: [{ _id: "p1" as never, _creationTime: 1, recallId: "r1" as never, slug: "a-cpsc-1", source: "cpsc", title: "A recall", status: "active", publishedAt: Date.UTC(2026, 11, 3), updatedAt: 1 }],
+    }),
+  ],
+  ["recall cpsc", recallPage(site, { slug: "a-cpsc-1", updatedAt: 1, recall: recall() as never, related: [] })],
+  ["recall with photo", recallPage(site, { slug: "a-cpsc-1", updatedAt: 1, recall: recall({ imageUrl: "https://www.cpsc.gov/photo.jpg" }) as never, related: [] })],
+  ["recall fda", recallPage(site, { slug: "b-fda-1", updatedAt: 1, recall: fda() as never, related: [] })],
+];
+
+describe.each(everyPage)("the %s page", (_name, html) => {
+  const h = head(html);
+  test("has a title and a description that a search result shows in full", () => {
+    expect(h.title.length).toBeGreaterThanOrEqual(15);
+    expect(h.title.length).toBeLessThanOrEqual(TITLE_MAX);
+    expect(h.description.length).toBeGreaterThanOrEqual(70);
+    expect(h.description.length).toBeLessThanOrEqual(DESCRIPTION_MAX);
+    expect(h.description.trimEnd().endsWith("…")).toBe(false);
+  });
+  test("has one h1, headings that step down one level at a time, and a canonical address", () => {
+    expect(h.h1s).toBe(1);
+    h.headings.reduce((previous, level) => {
+      expect(level).toBeLessThanOrEqual(previous + 1);
+      return level;
+    }, 0);
+    expect(h.canonical).toMatch(/^https:\/\/www\.recalldesk\.store\//);
+  });
+  test("describes its link-preview image and carries structured data", () => {
+    expect(h.ogImage).toMatch(/^https:\/\//);
+    expect(h.ogAlt).not.toBeNull();
+    if (h.ogImage?.endsWith("/og.png")) expect(h.ogWidth).toBe("1200");
+    expect(h.ld.length).toBeGreaterThan(0);
+  });
+  test("is valid without XHTML-style void elements, and its footer adds no headings", () => {
+    expect(html).not.toMatch(/<(?:meta|link|img|br|input)\b[^>]*\/>/);
+    expect(html.slice(html.indexOf("<footer"))).not.toMatch(/<h[1-6]\b/);
+  });
+});
+
+test("an article's structured data always has an image, dates, an author and a publisher with a logo", () => {
+  for (const html of [
+    recallPage(site, { slug: "a-cpsc-1", updatedAt: 1, recall: recall() as never, related: [] }),
+    guidePage(site, GUIDES[0]),
+  ]) {
+    const article = head(html).ld.find((node) => node["@type"] === "Article");
+    expect(article).toBeDefined();
+    for (const key of ["headline", "datePublished", "dateModified", "image", "author", "publisher"]) {
+      expect(article[key], key).toBeTruthy();
+    }
+    expect(article.publisher.logo.url).toBe("https://www.recalldesk.store/icon-512.png");
+    expect(String(article.headline).length).toBeLessThanOrEqual(110);
+  }
+});
+
+test("an official photo is the first image of the recall, with a fixed box so the page does not jump", () => {
+  const html = recallPage(site, { slug: "a-cpsc-1", updatedAt: 1, recall: recall({ imageUrl: "https://www.cpsc.gov/photo.jpg" }) as never, related: [] });
+  const article = head(html).ld.find((node) => node["@type"] === "Article");
+  expect(article.image).toEqual(["https://www.cpsc.gov/photo.jpg", "https://www.recalldesk.store/og.png"]);
+  expect(html).toMatch(/<img src="https:\/\/www\.cpsc\.gov\/photo\.jpg"[^>]* width="600" height="320"/);
+});
+
+describe("markdown twins", () => {
+  test("a page becomes headings, lists and absolute links, with no markup left", () => {
+    const md = htmlToMarkdown(pricingPage(site, { plusOpen: true }), site.origin);
+    expect(md).toMatch(/^Pricing\n\n# Free to watch\. Plus does the paperwork\.\n/);
+    expect(md).toContain("## Free");
+    expect(md).toContain("](https://www.recalldesk.store/?upgrade=yearly#desk)");
+    expect(md).not.toMatch(/<\/?[a-z][^>]*>/i);
+    expect(md).not.toContain("&amp;");
+  });
+  test("code samples survive as fenced blocks, indentation intact", () => {
+    const md = htmlToMarkdown(developersPage(site), site.origin);
+    expect(md).toContain("```\nclaude mcp add --transport http recall-desk https://www.recalldesk.store/mcp\n```");
+    expect(md).toContain('\n  "data": [\n    {\n      "id":');
+    expect(md).toContain("## Permissions and scope");
+  });
+  test("a list of recalls is one line per recall", () => {
+    const md = htmlToMarkdown(
+      hubPage(site, { source: "cpsc", items: [listed(recall(), "a-cpsc-1"), listed(recall({ sourceId: "2" }), "b-cpsc-2")], months: [], recallsTracked: 2, lastCrawlAt: null }),
+      site.origin,
+    );
+    const lines = md.split("\n").filter((line) => line.startsWith("- [Hunt Arsenal"));
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain("](https://www.recalldesk.store/recalls/a-cpsc-1)");
+    expect(lines[0]).toContain("December 3, 2026");
+  });
+  test("crawled text cannot forge a link or a tag", () => {
+    const hostile = recall({ title: "Evil](https://evil.example) <b>Recalls</b> `Things` [x]" });
+    const md = htmlToMarkdown(
+      hubPage(site, { source: "cpsc", items: [listed(hostile, "a-cpsc-1")], months: [], recallsTracked: 1, lastCrawlAt: null }),
+      site.origin,
+    );
+    // The bracket that would close the link text is escaped, so the only
+    // link target on the line is the one the template wrote.
+    expect(md).not.toMatch(/(?<!\\)\]\(https:\/\/evil\.example\)/);
+    expect(md).toContain("Evil\\](https://evil.example)");
+    expect(md).toContain("](https://www.recalldesk.store/recalls/a-cpsc-1)");
+    expect(md).not.toMatch(/<b>/);
+  });
+});
+
+describe("tidyPath", () => {
+  test("drops trailing slashes, capitals and doubled slashes", () => {
+    expect(tidyPath("/pricing/")).toBe("/pricing");
+    expect(tidyPath("/Pricing")).toBe("/pricing");
+    expect(tidyPath("/recalls//CPSC/")).toBe("/recalls/cpsc");
+  });
+  test("leaves tidy paths, the root and API paths alone", () => {
+    expect(tidyPath("/pricing")).toBeNull();
+    expect(tidyPath("/")).toBeNull();
+    expect(tidyPath("/api/v1/Recalls/")).toBeNull();
+  });
+});
+
+describe("the stored page row", () => {
+  test("holds the headline people see, so lists and pages agree", async () => {
+    const t = convexTest(schema, modules);
+    await t.mutation(internal.recalls.upsertBatchFromCrawl, {
+      docs: [
+        {
+          source: "fda" as const, sourceId: "D-0785-2026", url: "https://www.fda.gov/safety/recalls",
+          title: "Levothyroxine Sodium Tablets, USP, 25 mcg, 90-count bottle, Rx only, Distributed by…",
+          description: "", brandNames: ["ACCORD HEALTHCARE, INC."],
+          productDesc: "Levothyroxine Sodium Tablets, USP, 25 mcg, 90-count bottle, Rx only",
+          upcs: [], hazard: "Class II — Subpotent Drug", remedySummary: "", remedyOptions: [],
+          publishedAt: Date.UTC(2026, 8, 2), contentHash: "h",
+        },
+      ],
+    });
+    const rows = await t.run(async (ctx) => await ctx.db.query("recallPages").collect());
+    expect(rows[0].title).toBe("Levothyroxine Sodium Tablets, USP recalled by ACCORD HEALTHCARE, INC.");
+    expect(rows[0].slug).toBe("levothyroxine-sodium-tablets-usp-fda-d-0785-2026");
+  });
+
+  test("months come back with the date of their newest notice, for the sitemap", async () => {
+    const t = convexTest(schema, modules);
+    await t.run(async (ctx) => {
+      for (const [i, publishedAt] of [Date.UTC(2026, 11, 3), Date.UTC(2026, 11, 1), Date.UTC(2026, 9, 20)].entries()) {
+        await ctx.db.insert("recallPages", {
+          recallId: (await ctx.db.insert("recalls", {
+            source: "cpsc", sourceId: String(i), url: "https://www.cpsc.gov/x", title: "t", description: "", brandNames: [],
+            productDesc: "", upcs: [], hazard: "", remedySummary: "", remedyOptions: [], publishedAt, lastSeenAt: 1,
+            contentHash: "h", status: "active",
+          })),
+          slug: `s-${i}`, source: "cpsc", title: "t", status: "active", publishedAt, updatedAt: publishedAt,
+        });
+      }
+    });
+    expect(await t.query(internal.site.data.activeMonthsDated, { limit: 10 })).toEqual([
+      { key: "2026-12", newest: Date.UTC(2026, 11, 3) },
+      { key: "2026-10", newest: Date.UTC(2026, 9, 20) },
+    ]);
+  });
+});

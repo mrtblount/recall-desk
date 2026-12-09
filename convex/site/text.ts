@@ -44,10 +44,38 @@ export function slugify(text: string, maxLength = 80): string {
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
   if (ascii.length <= maxLength) return ascii;
-  // Cut at a word boundary so a slug never ends mid-word.
+  // Cut at a word boundary so a slug never ends mid-word, then drop any
+  // function words the cut left hanging ("…-due-to", "…-recalled-by").
   const cut = ascii.slice(0, maxLength);
   const lastHyphen = cut.lastIndexOf("-");
-  return (lastHyphen > maxLength * 0.6 ? cut.slice(0, lastHyphen) : cut).replace(/-+$/g, "");
+  const words = (lastHyphen > maxLength * 0.6 ? cut.slice(0, lastHyphen) : cut).split("-").filter((w) => w !== "");
+  while (words.length > 2 && DANGLING.has(words[words.length - 1])) words.pop();
+  return words.join("-");
+}
+
+/** Function words that a cut-off title, description or address must not end
+ * on: "…Battery Packs for S1 Pro and" reads as broken, "…for S1 Pro" does not. */
+const DANGLING = new Set([
+  "a", "an", "and", "are", "as", "at", "because", "by", "due", "for", "from", "in", "into", "is",
+  "its", "of", "on", "or", "that", "the", "their", "to", "under", "which", "with", "without",
+]);
+
+/**
+ * `text` in at most `max` characters. Returned whole when it fits; otherwise
+ * cut at a word boundary, never on a function word or on punctuation, and
+ * closed with a single ellipsis.
+ */
+export function fitWords(text: string, max: number): string {
+  const flat = text.replace(/\s+/g, " ").trim().replace(/[…\s]*…$/, "…");
+  if (flat.length <= max) return flat;
+  const room = Math.max(max - 1, 1);
+  const words = flat.slice(0, room).split(" ");
+  // The last word is whole only if the cut fell exactly on a space.
+  if (flat[room] !== " " && words.length > 1) words.pop();
+  while (words.length > 1 && DANGLING.has(words[words.length - 1].toLowerCase().replace(/[^a-z]/g, ""))) {
+    words.pop();
+  }
+  return `${words.join(" ").replace(/[\s.,;:…(&/–—-]+$/, "")}…`;
 }
 
 type TitleFields = {
@@ -135,11 +163,8 @@ export function firstClause(text: string, maxLength = 90): string {
     flat.search(/\s-\s/),
     flat.search(/\s\(/),
   ].filter((i) => i > 0);
-  const clause = cuts.length > 0 ? flat.slice(0, Math.min(...cuts)) : flat;
-  if (clause.length <= maxLength) return clause.replace(/[.,;:]+$/, "");
-  const cut = clause.slice(0, maxLength);
-  const lastSpace = cut.lastIndexOf(" ");
-  return `${(lastSpace > 40 ? cut.slice(0, lastSpace) : cut).replace(/[.,;:]+$/, "")}…`;
+  const clause = (cuts.length > 0 ? flat.slice(0, Math.min(...cuts)) : flat).replace(/[.,;:\s]+$/, "");
+  return fitWords(clause, maxLength);
 }
 
 /**
@@ -156,21 +181,172 @@ export function displayTitle(recall: TitleFields): string {
 }
 
 /**
- * Stable public slug: readable words from the headline plus the agency and
- * the agency's own record number, which is what makes it unique.
+ * The part of an agency headline that names the thing: "X Recalls Y" out of
+ * "X Recalls Y Due to Z; Violates W". Boilerplate that pushes the product
+ * out of view is shortened: FSIS alerts lose their long opening, the old
+ * "CPSC, X Announce Recall of Y" form loses the agency, and a firm loses its
+ * "Inc." or "LLC".
+ */
+export function headlineLead(title: string): string {
+  const flat = title.replace(/\s+/g, " ").trim();
+  const lead = flat.split(/\s+(?:due to|because of)\s+/i)[0].split(/;\s/)[0].trim();
+  return lead
+    .replace(/^FSIS Issues Public Health Alert (?:for|on)\s+/i, "FSIS Alert: ")
+    .replace(/^CPSC,\s+(.+?),?\s+Announce[sd]?\s+(?:a\s+)?Recall\b/i, "$1 Recall")
+    .replace(
+      /,?\s+(?:Inc|LLC|L\.L\.C|Corp|Corporation|Co|Company|Ltd|LP|L\.P)\.?(?=,?\s+(?:Recalls?|Expands?|Announces?|Reannounces?|Voluntarily)\b)/g,
+      "",
+    );
+}
+
+/** What the recall is of, in the fewest words that still identify it: the
+ * headline lead for CPSC and FSIS, the product itself for FDA. */
+function subject(recall: TitleFields): string {
+  return recall.source === "fda"
+    ? firstClause(recall.productDesc || recall.title, 200)
+    : headlineLead(recall.title);
+}
+
+/**
+ * Stable public slug: the fewest readable words that name the recall, then
+ * the agency and the agency's own record number, which is what makes it
+ * unique. Built from the headline lead, so it never trails off into
+ * "…-due-to-risk-of".
  */
 export function recallSlug(recall: TitleFields & { sourceId: string }): string {
-  const words = slugify(displayTitle(recall), 70);
+  const words = slugify(subject(recall).replace(/…$/, ""), 64);
   const key = `${recall.source}-${slugify(recall.sourceId, 40)}`;
   return words === "" ? key : `${words}-${key}`;
+}
+
+const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** Longest <title> a search result shows in full. */
+export const TITLE_MAX = 65;
+/** Longest meta description a search result shows in full. */
+export const DESCRIPTION_MAX = 158;
+
+/** `core`, with the site name after it when both fit in a search result. */
+export function brandedTitle(core: string, siteName: string): string {
+  const fitted = fitWords(core, TITLE_MAX);
+  const branded = `${fitted} | ${siteName}`;
+  return branded.length <= TITLE_MAX ? branded : fitted;
+}
+
+/**
+ * The <title> of a recall page: what was recalled, in full wherever that
+ * fits in a search result. The words that name the product come before
+ * anything else, so a qualifier is added only when there is room for it:
+ * the month for CPSC and FSIS (a firm recalls "Beef Products" more than
+ * once), and FDA's own recall number for FDA (one record per strength or
+ * lot, under the same product and firm).
+ */
+export function seoTitle(
+  recall: TitleFields & { sourceId: string; publishedAt: number },
+  siteName: string,
+): string {
+  const what = subject(recall);
+  const candidates: string[] = [];
+  if (recall.source === "fda") {
+    const firm = (recall.brandNames[0] ?? "").replace(/\s+/g, " ").trim();
+    if (firm !== "") candidates.push(`${what} recalled by ${firm} (${recall.sourceId})`);
+    candidates.push(`${what} recall (FDA ${recall.sourceId})`, `${what} recall (${recall.sourceId})`);
+    const fits = candidates.find((c) => c.length <= TITLE_MAX);
+    if (fits !== undefined) return brandedTitle(fits, siteName);
+    const tail = ` recall (${recall.sourceId})`;
+    return `${fitWords(what, TITLE_MAX - tail.length)}${tail}`;
+  }
+  const published = new Date(recall.publishedAt);
+  const year = published.getUTCFullYear();
+  const month = `${SHORT_MONTHS[published.getUTCMonth()]} ${year}`;
+  // FSIS files an expanded recall under the original headline and number
+  // plus "EXP": say so, or the two pages would carry the same title.
+  const expanded = /exp/i.test(recall.sourceId);
+  const dated = [
+    ...(expanded ? [`${what} (expanded ${month})`, `${what} (expanded ${year})`] : []),
+    `${what} (${month})`,
+    `${what} (${year})`,
+  ];
+  return brandedTitle(dated.find((c) => c.length <= TITLE_MAX) ?? what, siteName);
+}
+
+/**
+ * One sentence in at most `max` characters. A sentence that is too long is
+ * ended at its last comma or semicolon when that keeps at least half of it
+ * ("…can break while in use, posing a risk of…" ends at "in use."), and is
+ * cut at a word with an ellipsis only when there is no such place.
+ */
+export function fitClause(sentence: string, max: number): string {
+  const flat = sentence.replace(/\s+/g, " ").trim();
+  if (flat.length <= max) return flat;
+  const head = flat.slice(0, max);
+  const comma = Math.max(head.lastIndexOf(", "), head.lastIndexOf("; "));
+  return comma > max * 0.5 ? `${head.slice(0, comma)}.` : fitWords(flat, max);
+}
+
+/** Sentences joined until the next one would not fit. The first is cut to
+ * fit when it is too long on its own; later ones are kept whole or left out. */
+export function fitSentences(sentences: string[], max: number): string {
+  const parts = sentences.map((s) => s.replace(/\s+/g, " ").trim()).filter((s) => s !== "");
+  if (parts.length === 0) return "";
+  let out = fitClause(parts[0], max);
+  for (const next of parts.slice(1)) {
+    if (out.length + 1 + next.length <= max) out = `${out} ${next}`;
+  }
+  return out;
+}
+
+const period = (text: string) => (/[.!?…]$/.test(text) ? text : `${text}.`);
+
+/**
+ * The meta description of a recall page: what it is, why it was recalled,
+ * what is on offer, and the agency's own number and date. One per notice,
+ * never longer than a search result shows.
+ */
+export function seoDescription(recall: {
+  source: Source;
+  sourceId: string;
+  title: string;
+  productDesc: string;
+  brandNames: string[];
+  hazard: string;
+  remedyOptions: string[];
+  unitsText?: string;
+  publishedAt: number;
+}): string {
+  const kind = noticeKind(recall);
+  const tail = `${SOURCE_LABEL[recall.source]} ${kind} ${recall.sourceId}, ${longDate(recall.publishedAt)}.`;
+  const room = DESCRIPTION_MAX - tail.length - 1;
+  const why = recall.hazard.replace(/\s+/g, " ").trim();
+  let out: string;
+  if (recall.source === "cpsc" && why !== "") {
+    // CPSC hazards are full sentences; the first one says what can happen.
+    const end = sentenceEnd(why);
+    out = period(fitClause(end === -1 ? why : why.slice(0, end), room));
+  } else {
+    // FDA and FSIS give a classification, not a sentence: say what it is of
+    // first. The full headline when it fits, its lead when it does not.
+    const full = displayTitle(recall);
+    out = period(full.length < room ? full : fitClause(subject(recall), room - 1));
+    // Then the classification, cut to whatever room is left:
+    // "Class II — Failed stability specifications" reads as its own sentence.
+    const left = room - out.length - 2;
+    if (why !== "" && recall.source !== "cpsc" && left >= 30) {
+      out = `${out} ${period(fitClause(why.replace(/\s+—\s+/, ": "), left))}`;
+    }
+  }
+  const extras: string[] = [];
+  if (recall.remedyOptions.length > 0) extras.push(`Remedy: ${recall.remedyOptions.join(", ").toLowerCase()}.`);
+  const units = recall.unitsText ? unitsLabel(recall.unitsText) : "";
+  if (units !== "" && units.length <= 40) extras.push(period(units));
+  return `${fitSentences([out, ...extras], room)} ${tail}`;
 }
 
 /** First sentence of the (often long) hazard text. */
 export function hazardShort(hazard: string, maxLength = 160): string {
   const flat = hazard.replace(/\s+/g, " ").trim();
   const end = sentenceEnd(flat);
-  const first = end === -1 ? flat : flat.slice(0, end);
-  return first.length > maxLength ? `${first.slice(0, maxLength - 1).trimEnd()}…` : first;
+  return fitClause(end === -1 ? flat : flat.slice(0, end), maxLength);
 }
 
 export function truncate(text: string, maxLength: number): string {
@@ -256,6 +432,8 @@ export function noticeKind(recall: { source: Source; hazard: string }): "recall"
 export function unitsLabel(unitsText: string): string {
   const trimmed = unitsText.replace(/\s*\(.*$/, "").trim();
   if (trimmed.length === 0) return "";
+  // Agencies write "N/A" or "Unknown" when they have no count: say nothing.
+  if (/^(n\/?a|none|unknown|not available|not applicable|tbd|-+)\.?$/i.test(trimmed)) return "";
   return /^(about|approximately)?[\s\d.,]*\d\s*(million|billion)?$/i.test(trimmed)
     ? `${trimmed} units`
     : trimmed;

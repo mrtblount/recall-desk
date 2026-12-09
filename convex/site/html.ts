@@ -9,6 +9,24 @@
  */
 
 export const SITE_NAME = "Recall Desk";
+
+/** The site's own link-preview image (public/og.png). */
+export const SHARE_CARD = {
+  path: "/og.png",
+  width: 1200,
+  height: 630,
+  alt: "Recall Desk. You bought it. We watch it.",
+};
+
+/** A square logo for structured data (public/icon-512.png). */
+export const LOGO = { path: "/icon-512.png", width: 512, height: 512 };
+
+/** Icons every page links to. The .ico is what crawlers and old browsers
+ * ask for by default; the SVG is what current browsers prefer. */
+export const ICON_LINKS = `<link rel="icon" href="/favicon.ico" sizes="48x48">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">`;
 export const TAGLINE = "You bought it. We watch it.";
 export const REPO_URL = "https://github.com/mrtblount/recall-desk";
 
@@ -57,12 +75,23 @@ export type PageMeta = {
   origin: string;
   /** Path of this page on the canonical origin, starting with "/". */
   path: string;
+  /** The <title>: at most TITLE_MAX characters (see text.ts). */
   title: string;
+  /** The meta description: at most DESCRIPTION_MAX characters. */
   description: string;
+  /** Title for link previews, which have room for more than a search
+   * result does. Defaults to `title`. */
+  socialTitle?: string;
   /** False on non-production hosts and thin pages (search results). */
   indexable: boolean;
   ogType?: "website" | "article";
+  /** A picture of the thing itself (an official product photo). The site's
+   * own share card is used when there is none. */
   ogImage?: string | null;
+  /** What `ogImage` shows, for people who cannot see it. */
+  ogImageAlt?: string;
+  /** False when the page has no markdown twin at `<path>.md`. */
+  markdown?: boolean;
   publishedTime?: string;
   modifiedTime?: string;
   structuredData?: unknown[];
@@ -127,7 +156,7 @@ main{padding-block:34px 56px}
 .section .rows li+li,.section .chips li+li,.section .list li+li{margin-top:0}
 .aside{display:grid;gap:22px}
 .figure{background:#eeede7;border-radius:3px;padding:18px}
-.figure img{margin-inline:auto;max-height:320px;object-fit:contain;mix-blend-mode:multiply}
+.figure img{width:100%;height:320px;object-fit:contain;mix-blend-mode:multiply}
 .figure figcaption{font:400 11px/1.5 var(--mono);letter-spacing:.06em;color:var(--muted);margin-top:10px;text-transform:uppercase}
 figure{margin:0}
 .facts{border-top:1px solid var(--ink)}
@@ -144,9 +173,9 @@ figure{margin:0}
 .card-photo{display:flex;align-items:center;justify-content:center;aspect-ratio:1.5;background:#eeede7;border-radius:3px;overflow:hidden;font:400 11px var(--mono);color:var(--muted);text-decoration:none}
 .card-photo img{width:100%;height:100%;object-fit:contain;padding:16px 20px;mix-blend-mode:multiply}
 .card .eyebrow{margin-top:12px;font-size:11px}
-.card h3{font:700 clamp(22px,2vw,27px)/1.12 var(--display);margin-top:6px}
-.card h3 a{text-decoration:none}
-.card h3 a:hover{color:var(--orange)}
+.card-title{font:700 clamp(22px,2vw,27px)/1.12 var(--display);margin-top:6px}
+.card-title a{text-decoration:none}
+.card-title a:hover{color:var(--orange)}
 .card .hazard{font-size:15px;font-weight:400;line-height:1.4;margin-top:6px}
 .rows{list-style:none;padding:0;margin-top:14px;border-top:1px solid var(--ink)}
 .rows li{display:grid;grid-template-columns:118px 92px minmax(0,1fr);gap:14px;padding:11px 0;border-bottom:1px solid var(--line);font-size:16px;align-items:baseline}
@@ -187,7 +216,7 @@ pre.code{padding:14px 16px;overflow:auto;white-space:pre;margin-top:12px}
 .site-footer{background:var(--dark);color:var(--paper);padding-block:38px 44px;margin-top:20px}
 .site-footer .brand{color:var(--paper)}
 .footer-grid{display:grid;grid-template-columns:minmax(0,1.3fr) repeat(3,minmax(0,1fr));gap:30px;margin-top:8px}
-.footer-grid h2{font:500 11px/1.5 var(--mono);letter-spacing:.13em;text-transform:uppercase;color:#a9aaa2}
+.footer-grid .footer-h{font:500 11px/1.5 var(--mono);letter-spacing:.13em;text-transform:uppercase;color:#a9aaa2;margin-top:0;max-width:none}
 .footer-grid ul{list-style:none;padding:0;margin-top:10px;display:grid;gap:7px;font-size:15px}
 .footer-grid a{text-decoration:none}
 .footer-grid a:hover{text-decoration:underline}
@@ -222,26 +251,27 @@ function footer(): string {
 <a class="brand" href="/">${BRAND_MARK}Recall Desk.</a>
 <p>Recall alerts for the things you own. Every recall shown is a real official notice from a U.S. federal agency.</p>
 </div>
-<div><h2>Recalls</h2><ul>
+<nav aria-label="Recalls"><p class="footer-h">Recalls</p><ul>
 <li><a href="/recalls">Latest recalls</a></li>
 <li><a href="/recalls/cpsc">CPSC product recalls</a></li>
 <li><a href="/recalls/fda">FDA food and drug recalls</a></li>
 <li><a href="/recalls/fsis">USDA meat and poultry recalls</a></li>
 <li><a href="/recalls/archive">Recalls by month</a></li>
-</ul></div>
-<div><h2>Recall Desk</h2><ul>
+</ul></nav>
+<nav aria-label="Recall Desk"><p class="footer-h">Recall Desk</p><ul>
 <li><a href="/#desk">My desk</a></li>
 <li><a href="/pricing">Pricing</a></li>
 <li><a href="/about">How it works</a></li>
 <li><a href="/guides">Recall guides</a></li>
 <li><a href="/contact">Contact</a></li>
-</ul></div>
-<div><h2>For developers and agents</h2><ul>
-<li><a href="/developers">API and MCP server</a></li>
+</ul></nav>
+<nav aria-label="For developers and agents"><p class="footer-h">For developers and agents</p><ul>
+<li><a href="/developers">Recall API</a></li>
+<li><a href="/mcp">MCP server</a></li>
 <li><a href="/llms.txt">llms.txt</a></li>
 <li><a href="/feed.xml">Recall feed (Atom)</a></li>
 <li><a href="${REPO_URL}" rel="noopener">Source on GitHub</a></li>
-</ul></div>
+</ul></nav>
 </div>
 <p class="legal">Recall Desk is an independent service and is not affiliated with or endorsed by the CPSC, FDA or USDA. Recall information comes from official government sources; always confirm details on the official notice. <a href="/terms">Terms</a> · <a href="/privacy">Privacy</a> · <a href="/refunds">Refunds</a></p>
 </div></footer>`;
@@ -250,42 +280,55 @@ function footer(): string {
 /** A complete HTML document. `body` is trusted markup built by the caller. */
 export function renderPage(meta: PageMeta, body: string): string {
   const canonical = `${meta.origin}${meta.path}`;
-  const image = meta.ogImage ?? `${meta.origin}/og.png`;
+  const ownCard = meta.ogImage === undefined || meta.ogImage === null;
+  const image = ownCard ? `${meta.origin}${SHARE_CARD.path}` : (meta.ogImage as string);
+  const imageAlt = ownCard ? SHARE_CARD.alt : (meta.ogImageAlt ?? meta.title);
+  const social = meta.socialTitle ?? meta.title;
   const robots = meta.indexable
     ? "index,follow,max-image-preview:large,max-snippet:-1"
     : "noindex,follow";
-  const alternates = (meta.alternates ?? [])
+  const listed = meta.alternates ?? [];
+  // Every page has a markdown twin at <path>.md unless it says otherwise.
+  const twin =
+    meta.markdown !== false && meta.path !== "/" && !listed.some((a) => a.type === "text/markdown")
+      ? [{ type: "text/markdown", href: `${canonical}.md`, title: "Markdown version" }]
+      : [];
+  const alternates = [...twin, ...listed]
     .map(
       (a) =>
-        `<link rel="alternate" type="${esc(a.type)}" href="${esc(a.href)}"${a.title ? ` title="${esc(a.title)}"` : ""} />`,
+        `<link rel="alternate" type="${esc(a.type)}" href="${esc(a.href)}"${a.title ? ` title="${esc(a.title)}"` : ""}>`,
     )
     .join("\n");
   const ld = (meta.structuredData ?? []).map(jsonLd).join("\n");
   return `<!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(meta.title)}</title>
-<meta name="description" content="${esc(meta.description)}" />
-<meta name="robots" content="${robots}" />
-<link rel="canonical" href="${esc(canonical)}" />
-<link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2" />
-<link rel="alternate" type="application/atom+xml" href="${esc(meta.origin)}/feed.xml" title="Recall Desk: latest recalls" />
+<meta name="description" content="${esc(meta.description)}">
+<meta name="robots" content="${robots}">
+<link rel="canonical" href="${esc(canonical)}">
+${ICON_LINKS}
+<link rel="alternate" type="application/atom+xml" href="${esc(meta.origin)}/feed.xml" title="Recall Desk: latest recalls">
 ${alternates}
-<meta property="og:site_name" content="${SITE_NAME}" />
-<meta property="og:type" content="${meta.ogType ?? "website"}" />
-<meta property="og:title" content="${esc(meta.title)}" />
-<meta property="og:description" content="${esc(meta.description)}" />
-<meta property="og:url" content="${esc(canonical)}" />
-<meta property="og:image" content="${esc(image)}" />
-${meta.publishedTime ? `<meta property="article:published_time" content="${esc(meta.publishedTime)}" />` : ""}
-${meta.modifiedTime ? `<meta property="article:modified_time" content="${esc(meta.modifiedTime)}" />` : ""}
-<meta name="twitter:card" content="summary_large_image" />
-<meta name="twitter:title" content="${esc(meta.title)}" />
-<meta name="twitter:description" content="${esc(meta.description)}" />
-<meta name="twitter:image" content="${esc(image)}" />
-<meta name="theme-color" content="#f6f5f0" />
+<meta property="og:site_name" content="${SITE_NAME}">
+<meta property="og:locale" content="en_US">
+<meta property="og:type" content="${meta.ogType ?? "website"}">
+<meta property="og:title" content="${esc(social)}">
+<meta property="og:description" content="${esc(meta.description)}">
+<meta property="og:url" content="${esc(canonical)}">
+<meta property="og:image" content="${esc(image)}">
+${ownCard ? `<meta property="og:image:width" content="${SHARE_CARD.width}">\n<meta property="og:image:height" content="${SHARE_CARD.height}">` : ""}
+<meta property="og:image:alt" content="${esc(imageAlt)}">
+${meta.publishedTime ? `<meta property="article:published_time" content="${esc(meta.publishedTime)}">` : ""}
+${meta.modifiedTime ? `<meta property="article:modified_time" content="${esc(meta.modifiedTime)}">` : ""}
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="${esc(social)}">
+<meta name="twitter:description" content="${esc(meta.description)}">
+<meta name="twitter:image" content="${esc(image)}">
+<meta name="twitter:image:alt" content="${esc(imageAlt)}">
+<meta name="theme-color" content="#f6f5f0">
 <style>${CSS}</style>
 ${ld}
 </head>

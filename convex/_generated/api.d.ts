@@ -46,6 +46,7 @@ import type * as site_data from "../site/data.js";
 import type * as site_guides from "../site/guides.js";
 import type * as site_html from "../site/html.js";
 import type * as site_indexnow from "../site/indexnow.js";
+import type * as site_markdown from "../site/markdown.js";
 import type * as site_mcp from "../site/mcp.js";
 import type * as site_pages from "../site/pages.js";
 import type * as site_routes from "../site/routes.js";
@@ -99,6 +100,7 @@ declare const fullApi: ApiFromModules<{
   "site/guides": typeof site_guides;
   "site/html": typeof site_html;
   "site/indexnow": typeof site_indexnow;
+  "site/markdown": typeof site_markdown;
   "site/mcp": typeof site_mcp;
   "site/pages": typeof site_pages;
   "site/routes": typeof site_routes;

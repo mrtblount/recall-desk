@@ -1,6 +1,12 @@
 import { FREE_ITEM_LIMIT } from "../plans";
-import { esc, renderPage, SITE_NAME } from "./html";
-import type { SiteCtx } from "./pages";
+import { esc, renderPage, SHARE_CARD, SITE_NAME } from "./html";
+import { breadcrumbs, ORG, type SiteCtx } from "./pages";
+import { brandedTitle } from "./text";
+
+/** When the guides were written and last checked against the agencies'
+ * pages. Change `GUIDES_REVIEWED` when a guide's content changes. */
+const GUIDES_PUBLISHED = "2026-12-08";
+const GUIDES_REVIEWED = "2026-12-09";
 
 /**
  * Evergreen guides: the questions people actually type when a recall
@@ -10,7 +16,10 @@ import type { SiteCtx } from "./pages";
 
 export type Guide = {
   slug: string;
+  /** The headline on the page. */
   title: string;
+  /** A shorter form for the <title>, when the headline does not fit. */
+  shortTitle?: string;
   description: string;
   /** The question as a person would ask it (FAQ structured data). */
   question: string;
@@ -114,6 +123,7 @@ ${SOURCES}`,
   {
     slug: "recall-classes-explained",
     title: "Recall classes explained: Class I, II and III, and public health alerts",
+    shortTitle: "Recall classes explained: Class I, II, III and health alerts",
     question: "What do Class I, Class II and Class III recalls mean?",
     description:
       "What FDA and USDA recall classes mean, how serious each one is, and how a public health alert differs from a recall.",
@@ -146,6 +156,9 @@ ${SOURCES}`,
   },
 ];
 
+const GUIDES_DESCRIPTION =
+  "How to check whether a product is recalled, how to claim a refund or replacement, and what recall classes mean.";
+
 export function guidesIndexPage(site: SiteCtx): string {
   const body = `<p class="eyebrow">Guides</p>
 <h1 class="page-title">Recall guides</h1>
@@ -157,9 +170,28 @@ export function guidesIndexPage(site: SiteCtx): string {
     {
       origin: site.origin,
       path: "/guides",
-      title: `Recall Guides: checking, claiming and understanding recalls | ${SITE_NAME}`,
-      description: "How to check whether a product is recalled, how to claim a refund or replacement, and what recall classes mean.",
+      title: brandedTitle("Recall Guides: check, claim and understand recalls", SITE_NAME),
+      description: GUIDES_DESCRIPTION,
       indexable: site.indexable,
+      structuredData: [
+        {
+          "@context": "https://schema.org",
+          "@type": "CollectionPage",
+          name: "Recall guides",
+          description: GUIDES_DESCRIPTION,
+          url: `${site.origin}/guides`,
+          mainEntity: {
+            "@type": "ItemList",
+            itemListElement: GUIDES.map((g, i) => ({
+              "@type": "ListItem",
+              position: i + 1,
+              url: `${site.origin}/guides/${g.slug}`,
+              name: g.title,
+            })),
+          },
+        },
+        breadcrumbs(site.origin, [{ name: "Guides", path: "/guides" }]),
+      ],
     },
     body,
   );
@@ -179,20 +211,31 @@ ${guide.body}
     {
       origin: site.origin,
       path,
-      title: `${guide.title} | ${SITE_NAME}`,
+      title: brandedTitle(guide.shortTitle ?? guide.title, SITE_NAME),
       description: guide.description,
+      socialTitle: guide.title,
       indexable: site.indexable,
       ogType: "article",
+      publishedTime: `${GUIDES_PUBLISHED}T00:00:00.000Z`,
+      modifiedTime: `${GUIDES_REVIEWED}T00:00:00.000Z`,
       structuredData: [
         {
           "@context": "https://schema.org",
           "@type": "Article",
           headline: guide.title,
           description: guide.description,
+          datePublished: GUIDES_PUBLISHED,
+          dateModified: GUIDES_REVIEWED,
+          inLanguage: "en-US",
+          image: [`${site.origin}${SHARE_CARD.path}`],
           mainEntityOfPage: `${site.origin}${path}`,
-          author: { "@type": "Organization", name: SITE_NAME, url: site.origin },
-          publisher: { "@type": "Organization", name: SITE_NAME, url: site.origin },
+          author: ORG(site.origin),
+          publisher: ORG(site.origin),
         },
+        breadcrumbs(site.origin, [
+          { name: "Guides", path: "/guides" },
+          { name: guide.shortTitle ?? guide.title, path },
+        ]),
         {
           "@context": "https://schema.org",
           "@type": "FAQPage",

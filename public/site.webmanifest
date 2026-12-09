@@ -1,0 +1,36 @@
+{
+  "name": "Recall Desk",
+  "short_name": "Recall Desk",
+  "description": "Recall alerts for the things you own, from official CPSC, FDA and USDA-FSIS notices.",
+  "id": "/",
+  "start_url": "/?source=homescreen#desk",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f6f5f0",
+  "theme_color": "#f6f5f0",
+  "categories": [
+    "utilities",
+    "shopping",
+    "lifestyle"
+  ],
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

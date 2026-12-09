@@ -203,15 +203,15 @@ Do not use it for vehicle, tire or car-seat recalls (use nhtsa.gov/recalls), for
 - [MCP server](${o}/mcp): remote MCP over streamable HTTP, no authentication. Tools: search_recalls, get_recall, latest_recalls.
 - [JSON API](${o}/api/v1/recalls): \`GET /api/v1/recalls?q=...&source=cpsc|fda|fsis&limit=20\` and \`GET /api/v1/recalls/{id}\`. No key. CORS enabled.
 - [OpenAPI description](${o}/openapi.json)
-- [Developer docs](${o}/developers)
-- Markdown: add \`.md\` to any recall page URL, or send \`Accept: text/markdown\`.
+- [Developer docs](${o}/developers.md): endpoints, errors, permissions (read-only, public data, no key)
+- Markdown: add \`.md\` to any page address on this site, or send \`Accept: text/markdown\`.
 - [Atom feed](${o}/feed.xml): the newest recalls; \`?source=cpsc|fda|fsis\` for one agency.
 
 ## Recalls
 
-- [Latest recalls, all agencies](${o}/recalls)
-${LIVE_SOURCES.map((s) => `- [${SOURCE_LABEL[s]} recalls](${o}/recalls/${s}): ${SOURCE_SCOPE[s]}`).join("\n")}
-- [Recalls by month](${o}/recalls/archive)
+- [Latest recalls, all agencies](${o}/recalls.md)
+${LIVE_SOURCES.map((s) => `- [${SOURCE_LABEL[s]} recalls](${o}/recalls/${s}.md): ${SOURCE_SCOPE[s]}`).join("\n")}
+- [Recalls by month](${o}/recalls/archive.md)
 - [Search](${o}/recalls?q=): \`${o}/recalls?q=stroller\`
 
 ## Newest notices
@@ -220,11 +220,12 @@ ${data.latest.map((item) => `- [${mdInline(displayTitle(item.recall))}](${o}${re
 
 ## About
 
-- [How it works](${o}/about): what Recall Desk does, where the data comes from, common questions
-- [Pricing](${o}/pricing): free for ${FREE_ITEM_LIMIT} items; Plus $${PLUS_PRICE_USD.monthly}/month or $${PLUS_PRICE_USD.yearly}/year
-- [Recall guides](${o}/guides): how to check for a recall and claim a refund or replacement
-- [Privacy](${o}/privacy)
-- [Terms](${o}/terms)
+- [How it works](${o}/about.md): what Recall Desk does, where the data comes from, common questions
+- [Pricing](${o}/pricing.md): free for ${FREE_ITEM_LIMIT} items; Plus $${PLUS_PRICE_USD.monthly}/month or $${PLUS_PRICE_USD.yearly}/year
+- [Recall guides](${o}/guides.md): how to check for a recall and claim a refund or replacement
+- [Privacy](${o}/privacy.md)
+- [Terms](${o}/terms.md)
+- [Refunds and cancellation](${o}/refunds.md)
 - [Contact](${o}/contact)
 `;
 }

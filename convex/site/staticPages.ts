@@ -5,7 +5,8 @@ import {
   PLUS_PRICE_USD,
 } from "../plans";
 import { esc, renderPage, REPO_URL, SITE_NAME, type PageMeta } from "./html";
-import type { SiteCtx } from "./pages";
+import { breadcrumbs, ORG, webPage, type SiteCtx } from "./pages";
+import { brandedTitle } from "./text";
 
 /**
  * Pages whose content does not come from the corpus: pricing, how it works,
@@ -72,7 +73,7 @@ export function pricingPage(site: SiteCtx, options: { plusOpen: boolean }): stri
     : `<a class="btn btn--orange" href="/#desk">Start free today</a>
 <p class="note" style="margin-top:10px;text-align:center">Plus opens for sign-ups shortly. Your free desk upgrades in place.</p>`;
   const body = `<p class="eyebrow">Pricing</p>
-<h1 class="page-title">Free to watch.<br />Plus does the paperwork.</h1>
+<h1 class="page-title">Free to watch. <br>Plus does the paperwork.</h1>
 <p class="lede">The recall board is free for everyone. A free desk watches ${FREE_ITEM_LIMIT} things you own. Plus watches everything and drafts the claim when one is recalled.</p>
 <div class="plans">
 <section class="plan" aria-labelledby="plan-free">
@@ -101,11 +102,12 @@ ${plusCta}
   const meta: PageMeta = {
     origin: site.origin,
     path: "/pricing",
-    title: `Pricing: free recall alerts, Plus for $${PLUS_PRICE_USD.monthly} a month | ${SITE_NAME}`,
+    title: brandedTitle(`Pricing: free recall alerts, Plus for $${PLUS_PRICE_USD.monthly} a month`, SITE_NAME),
     description: `Recall Desk is free for up to ${FREE_ITEM_LIMIT} items. Plus is $${PLUS_PRICE_USD.monthly} a month or $${PLUS_PRICE_USD.yearly} a year: watch up to ${PLUS_ITEM_LIMIT.toLocaleString("en-US")} things you own and get the recall claim drafted for you.`,
     indexable: site.indexable,
     nav: "pricing",
     structuredData: [
+      breadcrumbs(site.origin, [{ name: "Pricing", path: "/pricing" }]),
       {
         "@context": "https://schema.org",
         "@type": "SoftwareApplication",
@@ -180,9 +182,12 @@ export const ABOUT_FAQ: Faq[] = [
   },
 ];
 
+const ABOUT_DESCRIPTION =
+  "Recall Desk checks every new CPSC, FDA and USDA-FSIS recall against the things you own, emails you when one matches, and helps you claim the remedy.";
+
 export function aboutPage(site: SiteCtx, stats: { recallsTracked: number }): string {
   const body = `<p class="eyebrow">How it works</p>
-<h1 class="page-title">You bought it.<br />We watch it.</h1>
+<h1 class="page-title">You bought it. <br>We watch it.</h1>
 <p class="lede">Most people never hear about the recall. The notice goes out, the company waits for claims, and the thing stays in the kitchen. Recall Desk closes that gap: tell it what you own once, and it checks every new federal recall against your list.</p>
 <div class="prose">
 <h2>From receipt to resolution</h2>
@@ -202,16 +207,22 @@ export function aboutPage(site: SiteCtx, stats: { recallsTracked: number }): str
     {
       origin: site.origin,
       path: "/about",
-      title: `How Recall Desk works: recall alerts for what you own | ${SITE_NAME}`,
-      description:
-        "Recall Desk checks every new CPSC, FDA and USDA-FSIS recall against the things you own, emails you when one matches, and helps you claim the remedy.",
+      title: brandedTitle("How Recall Desk works: recall alerts for what you own", SITE_NAME),
+      description: ABOUT_DESCRIPTION,
       indexable: site.indexable,
       nav: "about",
-      structuredData: [faqData(ABOUT_FAQ)],
+      structuredData: [
+        { ...webPage(site.origin, { path: "/about", name: "How Recall Desk works", description: ABOUT_DESCRIPTION }), "@type": "AboutPage" },
+        faqData(ABOUT_FAQ),
+        breadcrumbs(site.origin, [{ name: "How it works", path: "/about" }]),
+      ],
     },
     body,
   );
 }
+
+const DEVELOPERS_DESCRIPTION =
+  "Free JSON API, markdown pages and a remote MCP server for U.S. recalls from the CPSC, FDA and USDA-FSIS. No key needed.";
 
 export function developersPage(site: SiteCtx): string {
   const o = esc(site.origin);
@@ -259,6 +270,14 @@ export function developersPage(site: SiteCtx): string {
 <h2 id="authentication">Authentication</h2>
 <p>None. Every endpoint is public and read-only, so there is no key to create, no token to refresh and nothing to scope. Requests from browsers are allowed from any origin.</p>
 
+<h2 id="permissions">Permissions and scope</h2>
+<p>An agent or program that uses the API or the MCP server can do exactly one kind of thing: read public recall notices.</p>
+<ul>
+<li><strong>Read only.</strong> The API accepts <code>GET</code> and nothing else. The three MCP tools are declared read-only (<code>readOnlyHint: true</code>, <code>destructiveHint: false</code>), so a client can run them without asking each time.</li>
+<li><strong>Public data only.</strong> Every record is a notice a U.S. federal agency has already published. Nothing here reads or changes a person's Recall Desk account, their items, or their receipts.</li>
+<li><strong>No write, payment or account actions.</strong> There is no endpoint or tool that creates, edits, deletes, buys or sends anything. Signing up and watching items happens only on the website, by a person.</li>
+</ul>
+
 <h2 id="errors">Errors</h2>
 <p>Errors are JSON in the <a href="https://www.rfc-editor.org/rfc/rfc9457" rel="noopener">RFC 9457</a> problem format, with a stable <code>code</code> to branch on and a <code>resolution</code> that says what to change:</p>
 <pre class="code">HTTP/1.1 404 Not Found
@@ -295,16 +314,47 @@ Content-Type: application/problem+json
     {
       origin: site.origin,
       path: "/developers",
-      title: `Recall API and MCP server: U.S. product, food and drug recalls | ${SITE_NAME}`,
-      description:
-        "Free JSON API, markdown pages and a remote MCP server for U.S. recalls from the CPSC, FDA and USDA-FSIS. No key needed.",
+      title: brandedTitle("Recall API and MCP Server for U.S. Recalls", SITE_NAME),
+      description: DEVELOPERS_DESCRIPTION,
       indexable: site.indexable,
       nav: "developers",
       alternates: [{ type: "application/json", href: `${site.origin}/openapi.json`, title: "OpenAPI" }],
+      structuredData: [
+        {
+          "@context": "https://schema.org",
+          "@type": "WebAPI",
+          name: "Recall Desk API",
+          description: DEVELOPERS_DESCRIPTION,
+          url: `${site.origin}/developers`,
+          documentation: `${site.origin}/developers`,
+          termsOfService: `${site.origin}/terms`,
+          provider: ORG(site.origin),
+        },
+        {
+          "@context": "https://schema.org",
+          "@type": "Dataset",
+          name: "U.S. product, food and drug recalls (CPSC, FDA, USDA-FSIS)",
+          description:
+            "Recall notices and public health alerts published by the U.S. Consumer Product Safety Commission, the Food and Drug Administration and the USDA Food Safety and Inspection Service, in one schema: hazard, affected product, remedy, units, status and a link to the official notice. The source notices are U.S. government works. Checked for new notices every 2 to 12 hours.",
+          url: `${site.origin}/developers`,
+          keywords: ["product recalls", "food recalls", "drug recalls", "CPSC", "FDA", "USDA FSIS", "consumer product safety"],
+          isAccessibleForFree: true,
+          creator: ORG(site.origin),
+          spatialCoverage: { "@type": "Place", name: "United States" },
+          distribution: [
+            { "@type": "DataDownload", encodingFormat: "application/json", contentUrl: `${site.origin}/api/v1/recalls` },
+            { "@type": "DataDownload", encodingFormat: "application/atom+xml", contentUrl: `${site.origin}/feed.xml` },
+          ],
+        },
+        breadcrumbs(site.origin, [{ name: "Developers", path: "/developers" }]),
+      ],
     },
     body,
   );
 }
+
+const MCP_DESCRIPTION =
+  "A free remote MCP server for official U.S. product, food and drug recalls. Tools: search_recalls, get_recall, latest_recalls. Streamable HTTP, no key.";
 
 /** What a person (or a crawler) sees at the MCP address in a browser. */
 export function mcpPage(site: SiteCtx): string {
@@ -332,17 +382,32 @@ export function mcpPage(site: SiteCtx): string {
     {
       origin: site.origin,
       path: "/mcp",
-      title: `Recall Desk MCP server: U.S. recalls for AI assistants | ${SITE_NAME}`,
-      description:
-        "A free remote MCP server for official U.S. product, food and drug recalls. Tools: search_recalls, get_recall, latest_recalls. Streamable HTTP, no key.",
+      title: brandedTitle("Recall Desk MCP Server: U.S. Recalls for AI Assistants", SITE_NAME),
+      description: MCP_DESCRIPTION,
       indexable: site.indexable,
       nav: "developers",
+      structuredData: [
+        webPage(site.origin, { path: "/mcp", name: "Recall Desk MCP server", description: MCP_DESCRIPTION }),
+        breadcrumbs(site.origin, [
+          { name: "Developers", path: "/developers" },
+          { name: "MCP server", path: "/mcp" },
+        ]),
+      ],
     },
     body,
   );
 }
 
 const UPDATED = "December 8, 2026";
+
+const TERMS_DESCRIPTION =
+  "The terms that cover your use of Recall Desk, including plans, billing, refunds and the limits of recall matching.";
+const PRIVACY_DESCRIPTION =
+  "What Recall Desk collects, how receipts are handled, which providers process data, and how to delete your account. No ads, no tracking, no data sales.";
+const REFUNDS_DESCRIPTION =
+  "Cancel Recall Desk Plus any time from your desk. Refunds are available within 14 days of a charge.";
+const CONTACT_DESCRIPTION =
+  "Contact Recall Desk about your account, billing, business plans, privacy requests or a recall page that looks wrong.";
 
 export function termsPage(site: SiteCtx): string {
   const body = `<p class="eyebrow">Terms of service · Updated ${UPDATED}</p>
@@ -402,8 +467,12 @@ export function termsPage(site: SiteCtx): string {
       origin: site.origin,
       path: "/terms",
       title: `Terms of Service | ${SITE_NAME}`,
-      description: "The terms that cover your use of Recall Desk, including plans, billing, refunds and the limits of recall matching.",
+      description: TERMS_DESCRIPTION,
       indexable: site.indexable,
+      structuredData: [
+        webPage(site.origin, { path: "/terms", name: "Terms of Service", description: TERMS_DESCRIPTION }),
+        breadcrumbs(site.origin, [{ name: "Terms of Service", path: "/terms" }]),
+      ],
     },
     body,
   );
@@ -469,9 +538,12 @@ export function privacyPage(site: SiteCtx): string {
       origin: site.origin,
       path: "/privacy",
       title: `Privacy Policy | ${SITE_NAME}`,
-      description:
-        "What Recall Desk collects, how receipts are handled, which providers process data, and how to delete your account. No ads, no tracking, no data sales.",
+      description: PRIVACY_DESCRIPTION,
       indexable: site.indexable,
+      structuredData: [
+        webPage(site.origin, { path: "/privacy", name: "Privacy Policy", description: PRIVACY_DESCRIPTION }),
+        breadcrumbs(site.origin, [{ name: "Privacy Policy", path: "/privacy" }]),
+      ],
     },
     body,
   );
@@ -495,8 +567,12 @@ export function refundsPage(site: SiteCtx): string {
       origin: site.origin,
       path: "/refunds",
       title: `Refund and Cancellation Policy | ${SITE_NAME}`,
-      description: "Cancel Recall Desk Plus any time from your desk. Refunds are available within 14 days of a charge.",
+      description: REFUNDS_DESCRIPTION,
       indexable: site.indexable,
+      structuredData: [
+        webPage(site.origin, { path: "/refunds", name: "Refund and Cancellation Policy", description: REFUNDS_DESCRIPTION }),
+        breadcrumbs(site.origin, [{ name: "Refunds", path: "/refunds" }]),
+      ],
     },
     body,
   );
@@ -523,9 +599,9 @@ ${Object.entries(TOPICS)
   .map(([key, label]) => `<option value="${key}"${key === topic ? " selected" : ""}>${esc(label)}</option>`)
   .join("")}
 </select></div>
-<div class="field"><label for="email">Your email</label><input id="email" name="email" type="email" required autocomplete="email" maxlength="200" value="${esc(state.email ?? "")}" /></div>
+<div class="field"><label for="email">Your email</label><input id="email" name="email" type="email" required autocomplete="email" maxlength="200" value="${esc(state.email ?? "")}"></div>
 <div class="field"><label for="message">Message</label><textarea id="message" name="message" required minlength="10" maxlength="4000">${esc(state.message ?? "")}</textarea></div>
-<div class="field" style="position:absolute;left:-9999px" aria-hidden="true"><label for="website">Leave this empty</label><input id="website" name="website" type="text" tabindex="-1" autocomplete="off" /></div>
+<div class="field" style="position:absolute;left:-9999px" aria-hidden="true"><label for="website">Leave this empty</label><input id="website" name="website" type="text" tabindex="-1" autocomplete="off"></div>
 <div class="actions"><button class="btn btn--orange" type="submit">Send message</button></div>
 </form>`;
   const body = state.sent
@@ -544,8 +620,14 @@ ${form}
       origin: site.origin,
       path: "/contact",
       title: `Contact | ${SITE_NAME}`,
-      description: "Contact Recall Desk about your account, billing, business plans, privacy requests or a recall page that looks wrong.",
+      description: CONTACT_DESCRIPTION,
       indexable: site.indexable && !state.sent && !state.error,
+      // A form has nothing to say as markdown.
+      markdown: false,
+      structuredData: [
+        { ...webPage(site.origin, { path: "/contact", name: "Contact Recall Desk", description: CONTACT_DESCRIPTION }), "@type": "ContactPage" },
+        breadcrumbs(site.origin, [{ name: "Contact", path: "/contact" }]),
+      ],
     },
     body,
   );

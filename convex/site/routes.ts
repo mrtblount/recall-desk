@@ -5,6 +5,7 @@ import { env, httpAction, type ActionCtx } from "../_generated/server";
 import { atomFeed, homeMarkdown, llmsTxt, openApi, recallJson } from "./api";
 import { guidePage, GUIDES, guidesIndexPage } from "./guides";
 import { esc } from "./html";
+import { htmlToMarkdown } from "./markdown";
 import { handleMcpPost, MCP_CORS } from "./mcp";
 import {
   archiveIndexPage,
@@ -48,11 +49,52 @@ function siteCtx(req: Request): SiteCtx {
   return { origin: configured, indexable: !offCanonical };
 }
 
+const HSTS = "max-age=31536000; includeSubDomains";
+
 const SECURITY_HEADERS: Record<string, string> = {
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "strict-origin-when-cross-origin",
   "X-Frame-Options": "DENY",
+  "Strict-Transport-Security": HSTS,
 };
+
+/**
+ * True when the visitor used plain http. On a custom domain the request
+ * reaches the action with an https URL and `x-forwarded-proto: https` either
+ * way (verified on production, 2026-12-09); only Cloudflare's `cf-visitor`
+ * header carries the scheme the visitor actually used.
+ */
+function plainHttp(req: Request): boolean {
+  const visitor = req.headers.get("cf-visitor");
+  return visitor !== null && /"scheme"\s*:\s*"http"/.test(visitor);
+}
+
+/** The host the visitor asked for, when it is safe to put in a Location. */
+function requestHost(req: Request): string {
+  const forwarded = (req.headers.get("x-forwarded-host") ?? req.headers.get("host") ?? "").toLowerCase();
+  return /^[a-z0-9.-]+(?::\d+)?$/.test(forwarded) ? forwarded : new URL(req.url).host;
+}
+
+function redirect(location: string, status: 301 | 308 = 308): Response {
+  return new Response(null, {
+    status,
+    headers: { Location: location, "Cache-Control": "public, max-age=3600", ...SECURITY_HEADERS },
+  });
+}
+
+type Handler = (ctx: ActionCtx, req: Request) => Promise<Response>;
+
+/** An HTTP action that sends a plain-http request to https before anything
+ * else. Every route in this file is registered through it. */
+function secure(handler: Handler) {
+  return httpAction(async (ctx, req) => {
+    if (plainHttp(req)) {
+      const url = new URL(req.url);
+      return redirect(`https://${requestHost(req)}${url.pathname}${url.search}`);
+    }
+    return await handler(ctx, req);
+  });
+}
 
 const HTML_CSP =
   "default-src 'self'; img-src 'self' https: data:; style-src 'unsafe-inline'; font-src 'self'; script-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
@@ -92,6 +134,8 @@ function json(body: unknown, status = 200, cache = "public, max-age=120"): Respo
     headers: {
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": status === 200 ? cache : "no-store",
+      // For programs, not for search results: the HTML pages are the ones to index.
+      "X-Robots-Tag": "noindex",
       ...API_CORS,
       ...SECURITY_HEADERS,
     },
@@ -135,8 +179,23 @@ function wantsJson(req: Request): boolean {
   return accept.includes("json") && !accept.includes("text/html");
 }
 
-/** One 404 for the whole site, in the form the caller asked for. */
+/**
+ * The address a mistyped path most likely meant, or null: no trailing slash,
+ * no capitals, no doubled slashes. `/Pricing/` is `/pricing`. API paths are
+ * left alone (a program should be told its request was wrong).
+ */
+export function tidyPath(path: string): string | null {
+  if (path.startsWith("/api/")) return null;
+  const tidy = path.replace(/\/{2,}/g, "/").replace(/(.)\/+$/, "$1").toLowerCase();
+  return tidy !== path && tidy !== "" ? tidy : null;
+}
+
+/** One 404 for the whole site, in the form the caller asked for. A path that
+ * is only untidy is sent to its tidy form first; that address then answers
+ * for itself (and is a 404 of its own if nothing is there). */
 function notFound(site: SiteCtx, req: Request, path: string): Response {
+  const tidy = tidyPath(path);
+  if (tidy !== null) return redirect(`${tidy}${new URL(req.url).search}`);
   if (path.startsWith("/api/") || wantsJson(req)) {
     const response = problem(
       site,
@@ -192,6 +251,32 @@ function wantsMarkdown(req: Request): boolean {
   return accept.includes("text/markdown") && !accept.includes("text/html");
 }
 
+/**
+ * A rendered page, as HTML or as its markdown twin. `path` is the page's
+ * canonical path; the twin lives at `<path>.md` and also answers
+ * `Accept: text/markdown`. The twin is for agents and is never indexed.
+ */
+function htmlOrMarkdown(
+  req: Request,
+  site: SiteCtx,
+  path: string,
+  body: string,
+  options: { markdown?: boolean; cache?: string } = {},
+): Response {
+  const cache = options.cache ?? PAGE_CACHE;
+  if (options.markdown === true || wantsMarkdown(req)) {
+    return text(htmlToMarkdown(body, site.origin), "text/markdown; charset=utf-8", cache, {
+      "X-Robots-Tag": "noindex",
+      Link: `<${site.origin}${path}>; rel="canonical"`,
+      Vary: "Accept",
+    });
+  }
+  const response = html(body, 200, cache);
+  response.headers.set("Vary", "Accept");
+  response.headers.set("Link", `<${site.origin}${path}.md>; rel="alternate"; type="text/markdown"`);
+  return response;
+}
+
 /** Months that have recalls, newest first. `limit` keeps the hubs cheap:
  * they show the latest 18, while the archive and sitemap ask for all. */
 async function archiveMonths(ctx: ActionCtx, limit = 600): Promise<string[]> {
@@ -204,6 +289,17 @@ function clampInt(value: string | null, fallback: number, min: number, max: numb
   return Math.min(Math.max(Math.floor(n), min), max);
 }
 
+/** Crawlers behind AI search and assistants, named in robots.txt. */
+const AI_CRAWLERS = [
+  "GPTBot", "OAI-SearchBot", "ChatGPT-User", "ClaudeBot", "Claude-SearchBot", "Claude-User",
+  "PerplexityBot", "Perplexity-User", "Google-Extended", "Applebot-Extended", "Amazonbot",
+  "meta-externalagent", "CCBot", "DuckAssistBot", "MistralAI-User",
+];
+
+/** The day the fixed pages (pricing, guides, legal…) last changed. Update it
+ * when their content changes: the sitemap reports it as their lastmod. */
+const FIXED_PAGES_CHANGED = Date.UTC(2026, 11, 9);
+
 /** A slug is lowercase letters, digits and hyphens; anything else is a 404
  * before it reaches the database. */
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{1,200}$/;
@@ -214,18 +310,26 @@ export function registerSiteRoutes(http: HttpRouter): void {
   http.route({
     path: "/robots.txt",
     method: "GET",
-    handler: httpAction(async (_ctx, req) => {
+    handler: secure(async (_ctx, req) => {
       const site = siteCtx(req);
+      // Plumbing that is not content: sign-in, webhooks, component mounts.
+      const rules = ["Allow: /", "Disallow: /api/auth/", "Disallow: /agentmail/", "Disallow: /stripe/", "Disallow: /firecrawl/"];
       const body = site.indexable
         ? [
-            "# Recall Desk: official U.S. recall data. Crawlers and AI agents are welcome.",
-            `# Machine-readable guide: ${site.origin}/llms.txt`,
+            "# Recall Desk: official U.S. recall data. Search crawlers and AI agents are welcome.",
+            `# Guide for agents: ${site.origin}/llms.txt`,
+            `# API: ${site.origin}/developers   MCP server: ${site.origin}/mcp`,
+            "",
             "User-agent: *",
-            "Allow: /",
-            "Disallow: /api/auth/",
-            "Disallow: /agentmail/",
-            "Disallow: /stripe/",
-            "Disallow: /firecrawl/",
+            // What this content may be used for (contentsignals.org): search
+            // results, AI answers that cite the page, and model training.
+            "Content-Signal: search=yes, ai-input=yes, ai-train=yes",
+            ...rules,
+            "",
+            "# AI search and assistant crawlers, named so there is no doubt they are allowed.",
+            ...AI_CRAWLERS.map((agent) => `User-agent: ${agent}`),
+            "Content-Signal: search=yes, ai-input=yes, ai-train=yes",
+            ...rules,
             "",
             `Sitemap: ${site.origin}/sitemap.xml`,
             "",
@@ -238,7 +342,7 @@ export function registerSiteRoutes(http: HttpRouter): void {
   http.route({
     path: "/indexnow-key.txt",
     method: "GET",
-    handler: httpAction(async () => {
+    handler: secure(async () => {
       const key = env.INDEXNOW_KEY;
       if (!key) return new Response("Not Found", { status: 404 });
       return text(key, "text/plain; charset=utf-8", "public, max-age=86400");
@@ -248,7 +352,7 @@ export function registerSiteRoutes(http: HttpRouter): void {
   http.route({
     path: "/sitemap.xml",
     method: "GET",
-    handler: httpAction(async (ctx, req) => {
+    handler: secure(async (ctx, req) => {
       const site = siteCtx(req);
       // One file per year that has recalls; empty years are left out.
       const years = [...new Set((await archiveMonths(ctx)).map((key) => key.slice(0, 4)))];
@@ -267,7 +371,7 @@ export function registerSiteRoutes(http: HttpRouter): void {
   http.route({
     pathPrefix: "/sitemaps/",
     method: "GET",
-    handler: httpAction(async (ctx, req) => {
+    handler: secure(async (ctx, req) => {
       const site = siteCtx(req);
       const name = new URL(req.url).pathname.slice("/sitemaps/".length);
       const urlset = (rows: string[]) =>
@@ -279,14 +383,25 @@ export function registerSiteRoutes(http: HttpRouter): void {
       const loc = (path: string, lastmod?: number) =>
         `<url><loc>${esc(site.origin)}${esc(path)}</loc>${lastmod !== undefined ? `<lastmod>${isoDate(lastmod)}</lastmod>` : ""}</url>`;
       if (name === "pages.xml") {
-        const months = await archiveMonths(ctx);
+        const [months, stats] = await Promise.all([
+          ctx.runQuery(internal.site.data.activeMonthsDated, { limit: 600 }),
+          ctx.runQuery(internal.site.data.corpusStats, {}),
+        ]);
+        // Pages that list recalls change when a notice arrives; the rest
+        // change when someone edits them.
+        const newest = months[0]?.newest ?? stats.lastCrawlAt ?? FIXED_PAGES_CHANGED;
+        const listing = Math.max(newest, FIXED_PAGES_CHANGED);
+        const live = ["/", "/recalls", ...LIVE_SOURCES.map((s) => `/recalls/${s}`), "/recalls/archive"];
         const fixed = [
-          "/", "/recalls", ...LIVE_SOURCES.map((s) => `/recalls/${s}`), "/recalls/archive",
           "/pricing", "/about", "/developers", "/mcp", "/guides",
           ...GUIDES.map((g) => `/guides/${g.slug}`),
           "/contact", "/terms", "/privacy", "/refunds",
         ];
-        return urlset([...fixed.map((p) => loc(p)), ...months.map((key) => loc(`/recalls/archive/${key}`))]);
+        return urlset([
+          ...live.map((p) => loc(p, listing)),
+          ...fixed.map((p) => loc(p, FIXED_PAGES_CHANGED)),
+          ...months.map((m) => loc(`/recalls/archive/${m.key}`, Math.max(m.newest, FIXED_PAGES_CHANGED))),
+        ]);
       }
       const match = /^recalls-(\d{4})\.xml$/.exec(name);
       if (match === null) return new Response("Not Found", { status: 404 });
@@ -312,7 +427,7 @@ export function registerSiteRoutes(http: HttpRouter): void {
   http.route({
     path: "/llms.txt",
     method: "GET",
-    handler: httpAction(async (ctx, req) => {
+    handler: secure(async (ctx, req) => {
       const site = siteCtx(req);
       const [latest, stats] = await Promise.all([
         ctx.runQuery(internal.site.data.latest, { limit: 25 }),
@@ -325,7 +440,7 @@ export function registerSiteRoutes(http: HttpRouter): void {
   http.route({
     path: "/feed.xml",
     method: "GET",
-    handler: httpAction(async (ctx, req) => {
+    handler: secure(async (ctx, req) => {
       const site = siteCtx(req);
       const raw = new URL(req.url).searchParams.get("source") ?? "";
       const source = isLiveSource(raw) ? raw : undefined;
@@ -337,18 +452,16 @@ export function registerSiteRoutes(http: HttpRouter): void {
   http.route({
     path: "/openapi.json",
     method: "GET",
-    handler: httpAction(async (_ctx, req) => json(openApi(siteCtx(req)), 200, "public, max-age=3600")),
+    handler: secure(async (_ctx, req) => json(openApi(siteCtx(req)), 200, "public, max-age=3600")),
   });
 
   // ---- recall pages -----------------------------------------------------
 
-  http.route({
-    path: "/recalls",
-    method: "GET",
-    handler: httpAction(async (ctx, req) => {
+  const recallsHub = (markdown: boolean) =>
+    secure(async (ctx, req) => {
       const site = siteCtx(req);
       const query = (new URL(req.url).searchParams.get("q") ?? "").trim().slice(0, 120);
-      if (query.length >= 2) {
+      if (query.length >= 2 && !markdown) {
         const results = await ctx.runQuery(internal.site.data.search, { query, limit: 30 });
         return html(searchPage(site, { query, results }), 200, "public, max-age=120");
       }
@@ -357,19 +470,23 @@ export function registerSiteRoutes(http: HttpRouter): void {
         archiveMonths(ctx, 19),
         ctx.runQuery(internal.site.data.corpusStats, {}),
       ]);
-      return html(hubPage(site, { source: null, items, months, ...stats }));
-    }),
-  });
+      return htmlOrMarkdown(req, site, "/recalls", hubPage(site, { source: null, items, months, ...stats }), { markdown });
+    });
+  http.route({ path: "/recalls", method: "GET", handler: recallsHub(false) });
+  http.route({ path: "/recalls.md", method: "GET", handler: recallsHub(true) });
 
   http.route({
     pathPrefix: "/recalls/",
     method: "GET",
-    handler: httpAction(async (ctx, req) => {
+    handler: secure(async (ctx, req) => {
       const site = siteCtx(req);
       const url = new URL(req.url);
-      const rest = decode(url.pathname.slice("/recalls/".length).replace(/\/+$/, ""));
-      if (rest === null) return notFound(site, req, url.pathname);
-      if (rest === "") return Response.redirect(`${site.origin}/recalls`, 308);
+      const raw = decode(url.pathname.slice("/recalls/".length));
+      if (raw === null) return notFound(site, req, url.pathname);
+      // "/recalls/cpsc/" is "/recalls/cpsc": one address per page.
+      if (raw.endsWith("/")) return redirect(`/recalls${raw.replace(/\/+$/, "") === "" ? "" : `/${raw.replace(/\/+$/, "")}`}${url.search}`);
+      const asMarkdown = raw.endsWith(".md");
+      const rest = asMarkdown ? raw.slice(0, -3) : raw;
 
       if (isLiveSource(rest)) {
         const [items, months, stats] = await Promise.all([
@@ -377,10 +494,14 @@ export function registerSiteRoutes(http: HttpRouter): void {
           archiveMonths(ctx, 19),
           ctx.runQuery(internal.site.data.corpusStats, {}),
         ]);
-        return html(hubPage(site, { source: rest, items, months, ...stats }));
+        return htmlOrMarkdown(req, site, `/recalls/${rest}`, hubPage(site, { source: rest, items, months, ...stats }), {
+          markdown: asMarkdown,
+        });
       }
       if (rest === "archive") {
-        return html(archiveIndexPage(site, await archiveMonths(ctx)));
+        return htmlOrMarkdown(req, site, "/recalls/archive", archiveIndexPage(site, await archiveMonths(ctx)), {
+          markdown: asMarkdown,
+        });
       }
       if (rest.startsWith("archive/")) {
         const key = rest.slice("archive/".length);
@@ -390,11 +511,16 @@ export function registerSiteRoutes(http: HttpRouter): void {
           ctx.runQuery(internal.site.data.month, { start: range.start, end: range.end }),
           archiveMonths(ctx),
         ]);
-        return html(archiveMonthPage(site, { key, year: range.year, month: range.month, rows, months }));
+        return htmlOrMarkdown(
+          req,
+          site,
+          `/recalls/archive/${key}`,
+          archiveMonthPage(site, { key, year: range.year, month: range.month, rows, months }),
+          { markdown: asMarkdown },
+        );
       }
 
-      const asMarkdown = rest.endsWith(".md");
-      const slug = asMarkdown ? rest.slice(0, -3) : rest;
+      const slug = rest;
       if (!SLUG_RE.test(slug)) return notFound(site, req, url.pathname);
       const page = await ctx.runQuery(internal.site.data.pageBySlug, { slug });
       if (page === null) {
@@ -418,18 +544,27 @@ export function registerSiteRoutes(http: HttpRouter): void {
       }
       const response = html(recallPage(site, page));
       response.headers.set("Vary", "Accept");
+      response.headers.set("Link", `<${site.origin}/recalls/${page.slug}.md>; rel="alternate"; type="text/markdown"`);
       return response;
     }),
   });
 
   // ---- static pages -----------------------------------------------------
 
-  const staticPage = (path: string, render: (site: SiteCtx) => string) =>
-    http.route({
-      path,
-      method: "GET",
-      handler: httpAction(async (_ctx, req) => html(render(siteCtx(req)), 200, "public, max-age=900")),
-    });
+  const FIXED_CACHE = "public, max-age=900";
+  /** A fixed page at `path` and its markdown twin at `path.md`. */
+  const staticPage = (path: string, render: (site: SiteCtx) => string) => {
+    for (const markdown of [false, true]) {
+      http.route({
+        path: markdown ? `${path}.md` : path,
+        method: "GET",
+        handler: secure(async (_ctx, req) => {
+          const site = siteCtx(req);
+          return htmlOrMarkdown(req, site, path, render(site), { markdown, cache: FIXED_CACHE });
+        }),
+      });
+    }
+  };
   staticPage("/pricing", (site) =>
     pricingPage(site, { plusOpen: Boolean(env.STRIPE_SECRET_KEY) && Boolean(env.STRIPE_WEBHOOK_SECRET) }),
   );
@@ -439,32 +574,37 @@ export function registerSiteRoutes(http: HttpRouter): void {
   staticPage("/refunds", refundsPage);
   staticPage("/guides", guidesIndexPage);
 
-  http.route({
-    path: "/about",
-    method: "GET",
-    handler: httpAction(async (ctx, req) => {
-      const stats = await ctx.runQuery(internal.site.data.corpusStats, {});
-      return html(aboutPage(siteCtx(req), stats), 200, "public, max-age=900");
-    }),
-  });
+  for (const markdown of [false, true]) {
+    http.route({
+      path: markdown ? "/about.md" : "/about",
+      method: "GET",
+      handler: secure(async (ctx, req) => {
+        const site = siteCtx(req);
+        const stats = await ctx.runQuery(internal.site.data.corpusStats, {});
+        return htmlOrMarkdown(req, site, "/about", aboutPage(site, stats), { markdown, cache: FIXED_CACHE });
+      }),
+    });
+  }
 
   http.route({
     pathPrefix: "/guides/",
     method: "GET",
-    handler: httpAction(async (_ctx, req) => {
+    handler: secure(async (_ctx, req) => {
       const site = siteCtx(req);
       const url = new URL(req.url);
-      const slug = url.pathname.slice("/guides/".length).replace(/\/+$/, "");
+      const raw = url.pathname.slice("/guides/".length);
+      const markdown = raw.endsWith(".md");
+      const slug = markdown ? raw.slice(0, -3) : raw;
       const guide = GUIDES.find((g) => g.slug === slug);
       if (guide === undefined) return notFound(site, req, url.pathname);
-      return html(guidePage(site, guide), 200, "public, max-age=900");
+      return htmlOrMarkdown(req, site, `/guides/${guide.slug}`, guidePage(site, guide), { markdown, cache: FIXED_CACHE });
     }),
   });
 
   http.route({
     path: "/contact",
     method: "GET",
-    handler: httpAction(async (_ctx, req) => {
+    handler: secure(async (_ctx, req) => {
       const params = new URL(req.url).searchParams;
       return html(
         contactPage(siteCtx(req), { topic: params.get("topic") ?? undefined, sent: params.get("sent") === "1" }),
@@ -477,7 +617,7 @@ export function registerSiteRoutes(http: HttpRouter): void {
   http.route({
     path: "/contact",
     method: "POST",
-    handler: httpAction(async (ctx, req) => {
+    handler: secure(async (ctx, req) => {
       const site = siteCtx(req);
       const raw = await req.text();
       if (raw.length > 20_000) return html(contactPage(site, { error: "That message is too long." }), 413);
@@ -514,7 +654,7 @@ export function registerSiteRoutes(http: HttpRouter): void {
   // ---- JSON API ---------------------------------------------------------
 
   const preflight = (headers: Record<string, string>) =>
-    httpAction(async () => new Response(null, { status: 204, headers }));
+    secure(async () => new Response(null, { status: 204, headers }));
 
   http.route({ path: "/api/v1/recalls", method: "OPTIONS", handler: preflight(API_CORS) });
   http.route({ pathPrefix: "/api/v1/recalls/", method: "OPTIONS", handler: preflight(API_CORS) });
@@ -522,7 +662,7 @@ export function registerSiteRoutes(http: HttpRouter): void {
   http.route({
     path: "/api/v1/recalls",
     method: "GET",
-    handler: httpAction(async (ctx, req) => {
+    handler: secure(async (ctx, req) => {
       const site = siteCtx(req);
       const params = new URL(req.url).searchParams;
       const rawSource = params.get("source") ?? "";
@@ -574,7 +714,7 @@ export function registerSiteRoutes(http: HttpRouter): void {
   http.route({
     pathPrefix: "/api/v1/recalls/",
     method: "GET",
-    handler: httpAction(async (ctx, req) => {
+    handler: secure(async (ctx, req) => {
       const site = siteCtx(req);
       const slug = decode(new URL(req.url).pathname.slice("/api/v1/recalls/".length).replace(/\/+$/, ""));
       const missing = () =>
@@ -600,7 +740,7 @@ export function registerSiteRoutes(http: HttpRouter): void {
   http.route({
     path: "/mcp",
     method: "POST",
-    handler: httpAction(async (ctx, req) => await handleMcpPost(ctx, siteCtx(req), req)),
+    handler: secure(async (ctx, req) => await handleMcpPost(ctx, siteCtx(req), req)),
   });
   http.route({ path: "/mcp", method: "OPTIONS", handler: preflight(MCP_CORS) });
   // No server-initiated stream and no sessions: the spec's answer is 405.
@@ -612,7 +752,7 @@ export function registerSiteRoutes(http: HttpRouter): void {
   http.route({
     path: "/mcp",
     method: "GET",
-    handler: httpAction(async (_ctx, req) => {
+    handler: secure(async (_ctx, req) => {
       // An MCP client opening a stream gets the 405 the spec asks for; a
       // person (or a crawler) who opens the address gets a page about it.
       const accept = (req.headers.get("accept") ?? "").toLowerCase();
@@ -622,7 +762,38 @@ export function registerSiteRoutes(http: HttpRouter): void {
       return response;
     }),
   });
-  http.route({ path: "/mcp", method: "DELETE", handler: httpAction(async () => methodNotAllowed()) });
+  http.route({ path: "/mcp", method: "DELETE", handler: secure(async () => methodNotAllowed()) });
+  http.route({
+    path: "/mcp.md",
+    method: "GET",
+    handler: secure(async (_ctx, req) => {
+      const site = siteCtx(req);
+      return htmlOrMarkdown(req, site, "/mcp", mcpPage(site), { markdown: true, cache: FIXED_CACHE });
+    }),
+  });
+
+  // Where to report a security problem (RFC 9116). The expiry is always six
+  // months ahead, so the file can never go stale on its own.
+  http.route({
+    path: "/.well-known/security.txt",
+    method: "GET",
+    handler: secure(async (_ctx, req) => {
+      const site = siteCtx(req);
+      const expires = new Date(Date.now() + 182 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      return text(
+        [
+          `Contact: ${site.origin}/contact`,
+          `Expires: ${expires}T00:00:00.000Z`,
+          "Preferred-Languages: en",
+          `Canonical: ${site.origin}/.well-known/security.txt`,
+          `Policy: ${site.origin}/terms`,
+          "",
+        ].join("\n"),
+        "text/plain; charset=utf-8",
+        "public, max-age=86400",
+      );
+    }),
+  });
 }
 
 type RawHttpHandler = (ctx: ActionCtx, request: Request) => Promise<Response>;
@@ -656,10 +827,13 @@ export function registerStaticSite(http: HttpRouter): void {
   http.route({
     pathPrefix: "/",
     method: "GET",
-    handler: httpAction(async (ctx, req) => {
-      const path = new URL(req.url).pathname;
-      const isHome = path === "/" || path === "/index.html";
-      if (isHome && wantsMarkdown(req)) {
+    handler: secure(async (ctx, req) => {
+      const url = new URL(req.url);
+      const path = url.pathname;
+      // One address for the home page.
+      if (path === "/index.html") return redirect(`/${url.search}`);
+      const isHome = path === "/";
+      if ((isHome && wantsMarkdown(req)) || path === "/index.md") {
         const site = siteCtx(req);
         const [latest, stats] = await Promise.all([
           ctx.runQuery(internal.site.data.latest, { limit: 12 }),
@@ -667,15 +841,17 @@ export function registerStaticSite(http: HttpRouter): void {
         ]);
         return text(homeMarkdown(site, { latest, recallsTracked: stats.recallsTracked }), "text/markdown; charset=utf-8", PAGE_CACHE, {
           Vary: "Accept",
+          "X-Robots-Tag": "noindex",
           Link: `<${site.origin}/>; rel="canonical"`,
         });
       }
       const response = await serveStatic(ctx, req);
       if (response.status === 404) return notFound(siteCtx(req), req, path);
-      if (!isHome) return response;
-      // Same bytes, plus the header that tells caches the home page varies.
+      // Same bytes, plus two headers: browsers should come back over https,
+      // and caches should know the home page varies by Accept.
       const headers = new Headers(response.headers);
-      headers.append("Vary", "Accept");
+      headers.set("Strict-Transport-Security", HSTS);
+      if (isHome) headers.append("Vary", "Accept");
       return new Response(response.body, { status: response.status, headers });
     }),
   });

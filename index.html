@@ -2,14 +2,19 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <link rel="icon" href="/favicon.ico" sizes="48x48" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/site.webmanifest" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Recall Desk: recall alerts for the things you own</title>
-    <meta name="description" content="Recall Desk checks every new CPSC, FDA and USDA recall against the things you own and emails you the day one matches. Free recall board and search; free for up to %FREE_ITEM_LIMIT% items." />
+    <meta name="description" content="Recall Desk checks every new CPSC, FDA and USDA recall against the things you own and emails you the day one matches. Free for up to %FREE_ITEM_LIMIT% items." />
     <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1" />
     <link rel="canonical" href="https://www.recalldesk.store/" />
     <link rel="alternate" type="application/atom+xml" href="https://www.recalldesk.store/feed.xml" title="Recall Desk: latest recalls" />
+    <link rel="alternate" type="text/markdown" href="https://www.recalldesk.store/index.md" title="Markdown version" />
     <meta property="og:site_name" content="Recall Desk" />
+    <meta property="og:locale" content="en_US" />
     <meta property="og:type" content="website" />
     <meta property="og:title" content="Recall Desk: you bought it, we watch it" />
     <meta property="og:description" content="Recall alerts for the things you own. Every new CPSC, FDA and USDA recall is checked against your purchases, and you get an email the day one matches." />
@@ -22,6 +27,7 @@
     <meta name="twitter:title" content="Recall Desk: you bought it, we watch it" />
     <meta name="twitter:description" content="Recall alerts for the things you own. Every new CPSC, FDA and USDA recall is checked against your purchases." />
     <meta name="twitter:image" content="https://www.recalldesk.store/og.png" />
+    <meta name="twitter:image:alt" content="Recall Desk. You bought it. We watch it." />
     <meta name="theme-color" content="#f6f5f0" />
     <meta name="color-scheme" content="light dark" />
     <script type="application/ld+json">
@@ -47,7 +53,12 @@
           "@type": "Organization",
           "name": "Recall Desk",
           "url": "https://www.recalldesk.store/",
-          "logo": "https://www.recalldesk.store/favicon.svg",
+          "logo": {
+            "@type": "ImageObject",
+            "url": "https://www.recalldesk.store/icon-512.png",
+            "width": 512,
+            "height": 512
+          },
           "knowsAbout": ["product recalls", "food recalls", "drug recalls", "consumer product safety", "recall claims"],
           "contactPoint": {
             "@type": "ContactPoint",
@@ -117,7 +128,7 @@
             <section class="hero" aria-labelledby="prerender-heading">
               <div class="hero-copy">
                 <p class="eyebrow"><span class="orange-square" aria-hidden="true"></span>A little less to worry about</p>
-                <h1 id="prerender-heading"><span>You bought it.</span><span>We watch it.</span></h1>
+                <h1 id="prerender-heading"><span>You bought it.</span> <span>We watch it.</span></h1>
                 <p class="hero-description">Recall alerts for the things you own. Add a receipt — photo, paste or email. We watch for recalls and draft your claim, ready to send.</p>
                 <div class="hero-ctas">
                   <a class="button button--orange" href="/#desk">Watch my purchases <svg class="arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M6 6h12v12" /></svg></a>

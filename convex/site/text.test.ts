@@ -40,7 +40,8 @@ describe("recallSlug", () => {
     brandNames: ["Teton Outfitters LLC"],
   };
   test("ends with the agency and its record number, which make it unique", () => {
-    expect(recallSlug(cpsc)).toBe("teton-outfitters-recalls-509-youth-helmets-due-to-lead-cpsc-11085");
+    // The reason ("Due to Lead") is not part of the address: it names the thing.
+    expect(recallSlug(cpsc)).toBe("teton-outfitters-recalls-509-youth-helmets-cpsc-11085");
   });
   test("is only url-safe characters", () => {
     const slug = recallSlug({ ...cpsc, source: "fsis", sourceId: "PHA-120222025-001 " });
@@ -159,7 +160,7 @@ describe("sentences and abbreviations", () => {
       }),
     ).toBe("St. Ives Apricot Scrub recalled by Unilever");
     expect(recallSlug({ source: "fda", sourceId: "F-1-2027", title: "x", productDesc: "Dr. Smith's Tonic. Net wt 8 oz.", brandNames: ["Acme"] })).toBe(
-      "dr-smiths-tonic-recalled-by-acme-fda-f-1-2027",
+      "dr-smiths-tonic-fda-f-1-2027",
     );
   });
 });

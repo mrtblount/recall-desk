@@ -11,7 +11,14 @@ import {
   type QueryCtx,
 } from "../_generated/server";
 import schema, { vRecallStatus, vSource } from "../schema";
-import { monthKey, monthRange, recallSlug } from "./text";
+import { displayTitle, monthKey, monthRange, recallSlug } from "./text";
+
+/** True when `stored` is `fresh` itself or `fresh` with a collision bump
+ * ("…-cpsc-10987-2"): either way it is the slug the rules produce. */
+function sameSlug(stored: string, fresh: string): boolean {
+  if (stored === fresh) return true;
+  return stored.startsWith(`${fresh}-`) && /^\d{1,2}$/.test(stored.slice(fresh.length + 1));
+}
 
 /**
  * Data behind the public, server-rendered surface: recall pages, hubs,
@@ -28,7 +35,8 @@ type SlugFields = Pick<
 /**
  * Create the recall's public row, or bring an existing one up to date.
  * Called from the same mutation as the recalls write so the two can never
- * drift. The slug is stamped on first sight and never rewritten.
+ * drift. The slug is stamped on first sight and never rewritten. The title
+ * is the headline people see (displayTitle), so lists and pages agree.
  * `changedAt` is set only when the recall's content changed.
  */
 export async function ensureRecallPage(
@@ -44,7 +52,8 @@ export async function ensureRecallPage(
     .unique();
   if (existing !== null) {
     const patch: Partial<Doc<"recallPages">> = {};
-    if (existing.title !== recall.title) patch.title = recall.title;
+    const title = displayTitle(recall);
+    if (existing.title !== title) patch.title = title;
     if (existing.status !== status) patch.status = status;
     if (existing.publishedAt !== recall.publishedAt) patch.publishedAt = recall.publishedAt;
     if (changedAt !== null) patch.updatedAt = changedAt;
@@ -67,7 +76,7 @@ export async function ensureRecallPage(
     recallId,
     slug,
     source: recall.source,
-    title: recall.title,
+    title: displayTitle(recall),
     status,
     publishedAt: recall.publishedAt,
     updatedAt: changedAt ?? recall.publishedAt,
@@ -122,15 +131,17 @@ export const backfillRecallPages = internalAction({
 
 /**
  * Maintenance: page rows whose stored slug is not what recallSlug would
- * produce from the recall today. Slugs are stamped once on purpose, so this
- * only matters after the slug rules themselves change; it reports, it does
- * not rewrite. Call with the returned cursor until it is null.
+ * produce from the recall today, and how many stored titles differ from
+ * displayTitle. Slugs are stamped once on purpose, so this only matters
+ * after the rules themselves change; it reports, it does not rewrite. Call
+ * with the returned cursor until it is null.
  */
 export const slugDrift = internalQuery({
   args: { cursor: v.union(v.string(), v.null()) },
   returns: v.object({
     checked: v.number(),
     drifted: v.array(v.object({ stored: v.string(), fresh: v.string() })),
+    staleTitles: v.number(),
     nextCursor: v.union(v.string(), v.null()),
   }),
   handler: async (ctx, args) => {
@@ -139,14 +150,20 @@ export const slugDrift = internalQuery({
       .withIndex("by_publishedAt")
       .paginate({ numItems: 300, cursor: args.cursor });
     const drifted: Array<{ stored: string; fresh: string }> = [];
+    let staleTitles = 0;
     for (const row of page.page) {
       const recall = await ctx.db.get("recalls", row.recallId);
       if (recall === null) continue;
       const fresh = recallSlug(recall);
-      // "-2" style suffixes are collision bumps, not drift.
-      if (fresh !== row.slug && !row.slug.startsWith(`${fresh}-`)) drifted.push({ stored: row.slug, fresh });
+      if (!sameSlug(row.slug, fresh)) drifted.push({ stored: row.slug, fresh });
+      if (row.title !== displayTitle(recall)) staleTitles++;
     }
-    return { checked: page.page.length, drifted, nextCursor: page.isDone ? null : page.continueCursor };
+    return {
+      checked: page.page.length,
+      drifted,
+      staleTitles,
+      nextCursor: page.isDone ? null : page.continueCursor,
+    };
   },
 });
 
@@ -171,23 +188,34 @@ export const currentSlugFor = internalQuery({
 /**
  * Maintenance, one batch: give drifted rows (see slugDrift) the slug the
  * current rules produce, and keep each old slug as an alias so the old
- * address redirects. This is the only place a stamped slug is rewritten;
- * run it only after the slug rules were deliberately corrected.
+ * address redirects. Stored titles are brought in line with displayTitle at
+ * the same time. This is the only place a stamped slug is rewritten; run it
+ * only after the slug rules were deliberately corrected.
  */
 export const restampDriftedBatch = internalMutation({
   args: { cursor: v.union(v.string(), v.null()) },
-  returns: v.object({ restamped: v.number(), nextCursor: v.union(v.string(), v.null()) }),
+  returns: v.object({
+    restamped: v.number(),
+    retitled: v.number(),
+    nextCursor: v.union(v.string(), v.null()),
+  }),
   handler: async (ctx, args) => {
     const page = await ctx.db
       .query("recallPages")
       .withIndex("by_publishedAt")
       .paginate({ numItems: 150, cursor: args.cursor });
     const moved: string[] = [];
+    let retitled = 0;
     for (const row of page.page) {
       const recall = await ctx.db.get("recalls", row.recallId);
       if (recall === null) continue;
+      const title = displayTitle(recall);
+      if (row.title !== title) {
+        await ctx.db.patch("recallPages", row._id, { title });
+        retitled++;
+      }
       const fresh = recallSlug(recall);
-      if (fresh === row.slug || row.slug.startsWith(`${fresh}-`)) continue;
+      if (sameSlug(row.slug, fresh)) continue;
       let slug = fresh;
       for (let bump = 2; bump <= 12; bump++) {
         const taken = await ctx.db
@@ -206,28 +234,30 @@ export const restampDriftedBatch = internalMutation({
         paths: moved.map((slug) => `/recalls/${slug}`),
       });
     }
-    return { restamped: moved.length, nextCursor: page.isDone ? null : page.continueCursor };
+    return { restamped: moved.length, retitled, nextCursor: page.isDone ? null : page.continueCursor };
   },
 });
 
 export const restampDriftedSlugs = internalAction({
   args: {},
-  returns: v.object({ restamped: v.number(), batches: v.number() }),
+  returns: v.object({ restamped: v.number(), retitled: v.number(), batches: v.number() }),
   handler: async (ctx) => {
     let cursor: string | null = null;
     let restamped = 0;
+    let retitled = 0;
     let batches = 0;
     for (;;) {
-      const out: { restamped: number; nextCursor: string | null } = await ctx.runMutation(
+      const out: { restamped: number; retitled: number; nextCursor: string | null } = await ctx.runMutation(
         internal.site.data.restampDriftedBatch,
         { cursor },
       );
       restamped += out.restamped;
+      retitled += out.retitled;
       batches++;
       if (out.nextCursor === null || batches > 400) break;
       cursor = out.nextCursor;
     }
-    return { restamped, batches };
+    return { restamped, retitled, batches };
   },
 });
 
@@ -368,29 +398,42 @@ export const sitemapRange = internalQuery({
 export const activeMonths = internalQuery({
   args: { limit: v.number() },
   returns: v.array(v.string()),
-  handler: async (ctx, args) => {
-    const limit = Math.min(Math.max(1, Math.floor(args.limit)), 600);
-    const keys: string[] = [];
-    let below = Number.MAX_SAFE_INTEGER;
-    while (keys.length < limit) {
-      const before = below;
-      const row = await ctx.db
-        .query("recallPages")
-        .withIndex("by_publishedAt", (q) => q.lt("publishedAt", before))
-        .order("desc")
-        .first();
-      if (row === null) break;
-      const key = monthKey(row.publishedAt);
-      const range = monthRange(key);
-      // A date outside the range month keys cover cannot be archived; stop
-      // rather than loop on it.
-      if (range === null) break;
-      keys.push(key);
-      below = range.start;
-    }
-    return keys;
-  },
+  handler: async (ctx, args) => (await monthsWithRecalls(ctx, args.limit)).map((m) => m.key),
 });
+
+/** The same months, each with the date of its newest notice: the last time
+ * that month's archive page changed, which is what a sitemap wants. */
+export const activeMonthsDated = internalQuery({
+  args: { limit: v.number() },
+  returns: v.array(v.object({ key: v.string(), newest: v.number() })),
+  handler: async (ctx, args) => await monthsWithRecalls(ctx, args.limit),
+});
+
+async function monthsWithRecalls(
+  ctx: QueryCtx,
+  requested: number,
+): Promise<Array<{ key: string; newest: number }>> {
+  const limit = Math.min(Math.max(1, Math.floor(requested)), 600);
+  const months: Array<{ key: string; newest: number }> = [];
+  let below = Number.MAX_SAFE_INTEGER;
+  while (months.length < limit) {
+    const before = below;
+    const row = await ctx.db
+      .query("recallPages")
+      .withIndex("by_publishedAt", (q) => q.lt("publishedAt", before))
+      .order("desc")
+      .first();
+    if (row === null) break;
+    const key = monthKey(row.publishedAt);
+    const range = monthRange(key);
+    // A date outside the range month keys cover cannot be archived; stop
+    // rather than loop on it.
+    if (range === null) break;
+    months.push({ key, newest: row.publishedAt });
+    below = range.start;
+  }
+  return months;
+}
 
 /** Oldest and newest publication dates, for the archive and sitemap index. */
 export const bounds = internalQuery({

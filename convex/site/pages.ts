@@ -1,8 +1,11 @@
 import type { Doc } from "../_generated/dataModel";
 import { FREE_ITEM_LIMIT } from "../plans";
-import { esc, paragraphs, renderPage, safeUrl, SITE_NAME, type PageMeta } from "./html";
+import { esc, LOGO, paragraphs, renderPage, safeUrl, SHARE_CARD, SITE_NAME, type PageMeta } from "./html";
 import {
+  brandedTitle,
   displayTitle,
+  fitSentences,
+  fitWords,
   hazardShort,
   isoDate,
   LIVE_SOURCES,
@@ -13,6 +16,8 @@ import {
   monthLabel,
   monthRange,
   noticeKind,
+  seoDescription,
+  seoTitle,
   SOURCE_LABEL,
   SOURCE_NAME,
   SOURCE_SCOPE,
@@ -42,14 +47,33 @@ const AGENCY_URL: Record<Source, string> = {
   nhtsa: "https://www.nhtsa.gov/recalls",
 };
 
-const ORG = (origin: string) => ({
+export const ORG = (origin: string) => ({
   "@type": "Organization",
   name: SITE_NAME,
   url: origin,
-  logo: `${origin}/favicon.svg`,
+  logo: {
+    "@type": "ImageObject",
+    url: `${origin}${LOGO.path}`,
+    width: LOGO.width,
+    height: LOGO.height,
+  },
 });
 
-function breadcrumbs(origin: string, trail: Array<{ name: string; path: string }>) {
+/** A plain WebPage node for pages that are not an article or a list. */
+export function webPage(origin: string, page: { path: string; name: string; description: string }) {
+  return {
+    "@context": "https://schema.org",
+    "@type": "WebPage",
+    name: page.name,
+    description: page.description,
+    url: `${origin}${page.path}`,
+    inLanguage: "en-US",
+    isPartOf: { "@type": "WebSite", name: SITE_NAME, url: origin },
+    publisher: ORG(origin),
+  };
+}
+
+export function breadcrumbs(origin: string, trail: Array<{ name: string; path: string }>) {
   return {
     "@context": "https://schema.org",
     "@type": "BreadcrumbList",
@@ -102,7 +126,7 @@ export function recallPage(
   const units = recall.unitsText ? unitsLabel(recall.unitsText) : "";
   const closed = recall.status === "closed";
   const path = recallPath(slug);
-  const description = truncate(recallSummary(recall), 200);
+  const description = seoDescription(recall);
 
   const facts: Array<[string, string]> = [
     ["Agency", `<a href="/recalls/${recall.source}">${esc(SOURCE_NAME[recall.source])}</a>`],
@@ -191,32 +215,37 @@ export function recallPage(
 
   const figure =
     image !== null
-      ? `<figure class="figure"><img src="${esc(image)}" alt="${esc(recall.imageCaption ?? `Recalled product: ${title}`)}" loading="eager" decoding="async" referrerpolicy="no-referrer" /><figcaption>Official ${esc(agency)} photo${recall.imageCaption ? ` · ${esc(recall.imageCaption)}` : ""}</figcaption></figure>`
+      ? `<figure class="figure"><img src="${esc(image)}" alt="${esc(recall.imageCaption ?? `Recalled product: ${title}`)}" width="600" height="320" loading="eager" decoding="async" referrerpolicy="no-referrer"><figcaption>Official ${esc(agency)} photo${recall.imageCaption ? ` · ${esc(recall.imageCaption)}` : ""}</figcaption></figure>`
       : "";
 
-  const body = `<p class="eyebrow"><a href="/recalls">Recalls</a> / <a href="/recalls/${recall.source}">${esc(agency)}</a> / <time datetime="${isoDate(recall.publishedAt)}">${longDate(recall.publishedAt)}</time> ${statusTag(recall.status)}</p>
+  const body = `<article>
+<p class="eyebrow"><a href="/recalls">Recalls</a> / <a href="/recalls/${recall.source}">${esc(agency)}</a> / <time datetime="${isoDate(recall.publishedAt)}">${longDate(recall.publishedAt)}</time> ${statusTag(recall.status)}</p>
 <h1 class="page-title page-title--long">${esc(title)}</h1>
 <p class="lede">${esc(ledeLine)}</p>
 <div class="cols">
-<article>
+<div>
 ${sections.join("\n")}
 <p class="note" style="margin-top:30px">This page summarizes an official ${esc(SOURCE_NAME[recall.source])} ${kind}. Recall Desk is not affiliated with the agency; confirm affected models and remedy details on the official notice. Last checked <time datetime="${isoDate(recall.lastSeenAt)}">${longDate(recall.lastSeenAt)}</time>.</p>
-</article>
+</div>
 <div class="aside">
 ${figure}
 <dl class="facts">${facts.map(([k, val]) => `<div><dt>${k}</dt><dd>${val}</dd></div>`).join("")}</dl>
 ${watchCard()}
 </div>
-</div>`;
+</div>
+</article>`;
 
   const meta: PageMeta = {
     origin: site.origin,
     path,
-    title: `${truncate(title, 96)} | ${SITE_NAME}`,
+    title: seoTitle(recall, SITE_NAME),
     description,
+    // A link preview has room for the whole headline.
+    socialTitle: fitWords(title, 110),
     indexable: site.indexable,
     ogType: "article",
     ogImage: image,
+    ogImageAlt: recall.imageCaption ?? `Recalled product: ${fitWords(title, 100)}`,
     publishedTime: new Date(recall.publishedAt).toISOString(),
     modifiedTime: new Date(Math.max(data.updatedAt, recall.publishedAt)).toISOString(),
     nav: "recalls",
@@ -228,12 +257,14 @@ ${watchCard()}
       {
         "@context": "https://schema.org",
         "@type": "Article",
-        headline: truncate(title, 110),
+        headline: fitWords(title, 110),
         description,
         datePublished: new Date(recall.publishedAt).toISOString(),
         dateModified: new Date(Math.max(data.updatedAt, recall.publishedAt)).toISOString(),
         mainEntityOfPage: `${site.origin}${path}`,
-        ...(image !== null ? { image: [image] } : {}),
+        inLanguage: "en-US",
+        // The official photo when the notice has one, then the site's card.
+        image: [...(image !== null ? [image] : []), `${site.origin}${SHARE_CARD.path}`],
         author: ORG(site.origin),
         publisher: ORG(site.origin),
         ...(official !== null
@@ -259,7 +290,7 @@ ${watchCard()}
       breadcrumbs(site.origin, [
         { name: "Recalls", path: "/recalls" },
         { name: `${agency} recalls`, path: `/recalls/${recall.source}` },
-        { name: truncate(title, 80), path },
+        { name: fitWords(title, 80), path },
       ]),
     ],
   };
@@ -312,11 +343,11 @@ function recallCard({ slug, recall }: Listed): string {
   const title = displayTitle(recall);
   const photo =
     image !== null
-      ? `<a class="card-photo" href="${recallPath(slug)}" tabindex="-1" aria-hidden="true"><img src="${esc(image)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" width="500" height="333" /></a>`
+      ? `<a class="card-photo" href="${recallPath(slug)}" tabindex="-1" aria-hidden="true"><img src="${esc(image)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" width="500" height="333"></a>`
       : `<a class="card-photo" href="${recallPath(slug)}" tabindex="-1" aria-hidden="true">No photo in notice</a>`;
   return `<li class="card">${photo}
 <p class="eyebrow">${esc(SOURCE_LABEL[recall.source])} · <time datetime="${isoDate(recall.publishedAt)}">${longDate(recall.publishedAt)}</time>${recall.status !== "active" ? ` · ${esc(statusLabel(recall.status))}` : ""}</p>
-<h3><a href="${recallPath(slug)}">${esc(title)}</a></h3>
+<h2 class="card-title"><a href="${recallPath(slug)}">${esc(title)}</a></h2>
 <p class="hazard">${esc(hazardShort(recall.hazard, 130))}</p>
 </li>`;
 }
@@ -332,7 +363,7 @@ function agencyChips(current: Source | "all" | null): string {
 function searchForm(value: string): string {
   return `<form class="search" action="/recalls" method="get" role="search">
 <label class="sr-only" for="q">Search recalls by product, brand or model</label>
-<input id="q" name="q" type="search" placeholder="Search a product, brand or model" value="${esc(value)}" autocomplete="off" />
+<input id="q" name="q" type="search" placeholder="Search a product, brand or model" value="${esc(value)}" autocomplete="off">
 <button class="btn" type="submit">Search</button>
 </form>`;
 }
@@ -368,10 +399,32 @@ export function hubPage(
         : source === "fda"
           ? "FDA food and drug recalls"
           : "USDA meat and poultry recalls";
+  const tracked = data.recallsTracked.toLocaleString("en-US");
   const intro =
     source === null
-      ? `Every recall and public health alert from the CPSC, the FDA and USDA-FSIS, newest first. ${data.recallsTracked.toLocaleString("en-US")} notices tracked${data.lastCrawlAt !== null ? `, last checked ${longDate(data.lastCrawlAt)}` : ""}. Each one links to the official notice and to what you should do next.`
+      ? `Every recall and public health alert from the CPSC, the FDA and USDA-FSIS, newest first. ${tracked} notices tracked${data.lastCrawlAt !== null ? `, last checked ${longDate(data.lastCrawlAt)}` : ""}. Each one links to the official notice and to what you should do next.`
       : `The newest recalls from the ${SOURCE_NAME[source]}, covering ${SOURCE_SCOPE[source]}. Each one links to the official notice and to what you should do next.`;
+  // The same facts in sentences short enough for a search result.
+  const description =
+    source === null
+      ? fitSentences(
+          [
+            "Every U.S. recall and public health alert from the CPSC, FDA and USDA-FSIS, newest first.",
+            `${tracked} notices, each with the official notice and what to do next.`,
+          ],
+          158,
+        )
+      : fitSentences(
+          [
+            source === "cpsc"
+              ? "The newest CPSC recalls of consumer products: furniture, toys, appliances, tools, electronics and baby gear."
+              : source === "fda"
+                ? "The newest FDA recalls of food, drugs and supplements, from FDA enforcement reports."
+                : "The newest USDA-FSIS recalls and public health alerts for meat, poultry and egg products.",
+            "Each links to the official notice and what to do next.",
+          ],
+          158,
+        );
   const body = `<p class="eyebrow">${source === null ? "Public recall board · no account needed" : `<a href="/recalls">Recalls</a> / ${esc(SOURCE_LABEL[source])}`}</p>
 <h1 class="page-title">${esc(heading)}</h1>
 <p class="lede">${esc(intro)}</p>
@@ -380,15 +433,15 @@ ${agencyChips(source ?? "all")}
 <ul class="list">${data.items.map(recallCard).join("\n")}</ul>
 ${data.items.length === 0 ? `<p class="lede">No recalls to show yet.</p>` : ""}
 <section class="section" aria-labelledby="months-h"><h2 id="months-h">Older recalls, by month</h2>${monthLinks(data.months, 18)}</section>
-<section class="section">${watchCard()}</section>`;
+<div class="section">${watchCard()}</div>`;
   const meta: PageMeta = {
     origin: site.origin,
     path,
-    title:
-      source === null
-        ? `Latest Product Recalls: CPSC, FDA and USDA | ${SITE_NAME}`
-        : `${heading}: latest notices | ${SITE_NAME}`,
-    description: truncate(intro, 180),
+    title: brandedTitle(
+      source === null ? "Latest Product Recalls: CPSC, FDA and USDA" : `${heading}: latest notices`,
+      SITE_NAME,
+    ),
+    description,
     indexable: site.indexable,
     nav: "recalls",
     alternates: [
@@ -436,15 +489,16 @@ export function searchPage(site: SiteCtx, data: { query: string; results: Listed
 ${searchForm(data.query)}
 <p class="lede">${count === 0 ? `No recalls match “${esc(data.query)}”. Try a brand or a shorter product name.` : `${count} ${count === 1 ? "recall matches" : "recalls match"} “${esc(data.query)}”.`}</p>
 <ul class="list">${data.results.map(recallCard).join("\n")}</ul>
-<section class="section">${watchCard()}</section>`;
+<div class="section">${watchCard()}</div>`;
   return renderPage(
     {
       origin: site.origin,
       path: "/recalls",
-      title: `Recalls matching “${truncate(data.query, 60)}” | ${SITE_NAME}`,
+      title: brandedTitle(`Recalls matching “${truncate(data.query, 30)}”`, SITE_NAME),
       description: `Search results for ${truncate(data.query, 80)} across CPSC, FDA and USDA-FSIS recalls.`,
       // Search results are thin, parameterised pages: follow, don't index.
       indexable: false,
+      markdown: false,
       nav: "recalls",
     },
     body,
@@ -508,7 +562,7 @@ export function archiveMonthPage(
     )
     .join("")}</ul>
 <div class="actions">${pager}</div>
-<section class="section">${watchCard()}</section>`;
+<div class="section">${watchCard()}</div>`;
   return renderPage(
     {
       origin: site.origin,
@@ -542,6 +596,7 @@ export function notFoundPage(site: SiteCtx, path: string): string {
       title: `Page not found | ${SITE_NAME}`,
       description: "That page does not exist on Recall Desk.",
       indexable: false,
+      markdown: false,
     },
     `<p class="eyebrow">404</p>
 <h1 class="page-title">That page isn't here.</h1>
