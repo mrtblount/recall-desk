@@ -601,7 +601,7 @@ ${Object.entries(TOPICS)
 </select></div>
 <div class="field"><label for="email">Your email</label><input id="email" name="email" type="email" required autocomplete="email" maxlength="200" value="${esc(state.email ?? "")}"></div>
 <div class="field"><label for="message">Message</label><textarea id="message" name="message" required minlength="10" maxlength="4000">${esc(state.message ?? "")}</textarea></div>
-<div class="field" style="position:absolute;left:-9999px" aria-hidden="true"><label for="website">Leave this empty</label><input id="website" name="website" type="text" tabindex="-1" autocomplete="off"></div>
+<div class="hp" aria-hidden="true"><label for="website">Leave this empty</label><input id="website" name="website" type="text" tabindex="-1" autocomplete="off"></div>
 <div class="actions"><button class="btn btn--orange" type="submit">Send message</button></div>
 </form>`;
   const body = state.sent

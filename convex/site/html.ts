@@ -110,8 +110,9 @@ const CSS = `
 @font-face{font-family:"DM Sans";font-weight:700;font-display:swap;src:url("/fonts/DMSans-700.ttf") format("truetype")}
 :root{--paper:#f6f5f0;--ink:#171a19;--muted:#5d605a;--line:#cdcdc5;--orange:#f24b23;--orange-hover:#da3d19;--alert:#c23614;--sage:#4f8a5f;--dark:#141816;--display:"Barlow Condensed","Arial Narrow",Impact,sans-serif;--body:"DM Sans",Arial,sans-serif;--mono:ui-monospace,"SFMono-Regular",Consolas,monospace;--gutter:clamp(20px,4.1vw,56px)}
 *,*::before,*::after{box-sizing:border-box}
-html{-webkit-text-size-adjust:100%}
-body{margin:0;background:var(--paper);color:var(--ink);font:400 17px/1.6 var(--body);-webkit-font-smoothing:antialiased}
+html{-webkit-text-size-adjust:100%;overflow-x:hidden}
+body{margin:0;background:var(--paper);color:var(--ink);font:400 17px/1.6 var(--body);-webkit-font-smoothing:antialiased;overflow-wrap:break-word}
+@supports (overflow-x:clip){html,body{overflow-x:clip}}
 a{color:inherit}
 img{display:block;max-width:100%;height:auto}
 h1,h2,h3,p,dl,dd,ol,ul{margin:0}
@@ -213,6 +214,7 @@ pre.code{padding:14px 16px;overflow:auto;white-space:pre;margin-top:12px}
 .field label{font-weight:600;font-size:15px}
 .field input,.field textarea{min-height:48px;padding:10px 14px;border:1px solid #a7aaa0;border-radius:5px;background:#fff;font:inherit;color:inherit;width:100%}
 .field textarea{min-height:150px;resize:vertical}
+.hp{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .site-footer{background:var(--dark);color:var(--paper);padding-block:38px 44px;margin-top:20px}
 .site-footer .brand{color:var(--paper)}
 .footer-grid{display:grid;grid-template-columns:minmax(0,1.3fr) repeat(3,minmax(0,1fr));gap:30px;margin-top:8px}

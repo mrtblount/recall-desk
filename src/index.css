@@ -249,3 +249,16 @@ a.product-frame { cursor: pointer; }
 }
 /* Whatever sits above it, the bar's own text is never painted under. */
 .board-status { position: relative; z-index: 2; }
+
+/* ---- Never wider than the screen ----
+   A page that is even a few pixels wider than a phone's screen slides from
+   side to side under the thumb. Two things stop it: long unbreakable text
+   (a web address, a model number) wraps instead of pushing its box wider,
+   and the page itself cannot be panned sideways. `clip` is used where the
+   browser has it because, unlike `hidden`, it does not turn <body> into a
+   scrolling box. */
+html { overflow-x: hidden; }
+body { overflow-wrap: break-word; }
+@supports (overflow-x: clip) {
+  html, body { overflow-x: clip; }
+}
