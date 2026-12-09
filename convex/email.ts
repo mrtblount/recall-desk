@@ -4,7 +4,7 @@ import { v } from "convex/values";
 import { components, internal } from "./_generated/api";
 import { env, internalMutation, internalQuery } from "./_generated/server";
 import { routeClaimReply } from "./claims";
-import { aliasTag, bareAddress, RECEIPT_HINT_RE } from "./emailParse";
+import { aliasTag, bareAddress, receiptAddresses, RECEIPT_HINT_RE } from "./emailParse";
 import { receiptCapReached } from "./intakeCap";
 import { deskRoom } from "./billing";
 import { llmPool } from "./pools";
@@ -35,7 +35,8 @@ export const ledgerByMessageId = internalQuery({
  * Inbound routing. Raw message is already persisted by the component.
  * SECURITY MODEL (review-hardened): routing is by plus-alias tag ONLY — the
  * From header is attacker-controlled and is never used to route. Mail to any
- * inbox other than the receipts inbox is ignored.
+ * inbox other than a receipts inbox (the configured one, or the original one
+ * people may still forward to) is ignored.
  */
 export const onMessageReceived = internalMutation({
   args: { message: v.any(), thread: v.any(), eventId: v.string() },
@@ -45,8 +46,9 @@ export const onMessageReceived = internalMutation({
     const messageId = asString(m.message_id);
     const inboxId = asString(m.inbox_id);
     if (messageId === "" || inboxId === "") return null;
-    const receiptsInbox = (env.AGENTMAIL_RECEIPTS_ADDRESS ?? "").toLowerCase();
-    if (receiptsInbox === "" || inboxId.toLowerCase() !== receiptsInbox) {
+    // Nothing is routed until a receipts inbox is configured at all.
+    const receiptsInboxes = env.AGENTMAIL_RECEIPTS_ADDRESS ? receiptAddresses(env.AGENTMAIL_RECEIPTS_ADDRESS) : [];
+    if (!receiptsInboxes.includes(inboxId.toLowerCase())) {
       console.log(`inbound to non-receipts inbox ${inboxId} — ignored`);
       return null;
     }
@@ -87,7 +89,7 @@ export const onMessageReceived = internalMutation({
 
     let userId = null;
     for (const r of recipients) {
-      const tag = aliasTag(r);
+      const tag = aliasTag(r, receiptsInboxes);
       if (tag === null) continue;
       const user = await ctx.db
         .query("users")
