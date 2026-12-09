@@ -284,6 +284,10 @@ export function renderPage(meta: PageMeta, body: string): string {
   const image = ownCard ? `${meta.origin}${SHARE_CARD.path}` : (meta.ogImage as string);
   const imageAlt = ownCard ? SHARE_CARD.alt : (meta.ogImageAlt ?? meta.title);
   const social = meta.socialTitle ?? meta.title;
+  // An official photo has no known size, and a preview that has to guess
+  // can come up empty the first time a link is shared. So a page with a
+  // photo also offers the site's card, whose size is stated.
+  const cardSize = `<meta property="og:image:width" content="${SHARE_CARD.width}">\n<meta property="og:image:height" content="${SHARE_CARD.height}">`;
   const robots = meta.indexable
     ? "index,follow,max-image-preview:large,max-snippet:-1"
     : "noindex,follow";
@@ -319,8 +323,9 @@ ${alternates}
 <meta property="og:description" content="${esc(meta.description)}">
 <meta property="og:url" content="${esc(canonical)}">
 <meta property="og:image" content="${esc(image)}">
-${ownCard ? `<meta property="og:image:width" content="${SHARE_CARD.width}">\n<meta property="og:image:height" content="${SHARE_CARD.height}">` : ""}
+${ownCard ? cardSize : ""}
 <meta property="og:image:alt" content="${esc(imageAlt)}">
+${ownCard ? "" : `<meta property="og:image" content="${esc(meta.origin)}${SHARE_CARD.path}">\n${cardSize}\n<meta property="og:image:alt" content="${esc(SHARE_CARD.alt)}">`}
 ${meta.publishedTime ? `<meta property="article:published_time" content="${esc(meta.publishedTime)}">` : ""}
 ${meta.modifiedTime ? `<meta property="article:modified_time" content="${esc(meta.modifiedTime)}">` : ""}
 <meta name="twitter:card" content="summary_large_image">

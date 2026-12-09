@@ -1,6 +1,7 @@
 import { v } from "convex/values";
 import { internal } from "../_generated/api";
 import { env, internalAction, internalQuery } from "../_generated/server";
+import { GUIDES } from "./guides";
 
 /**
  * IndexNow: tell participating search engines (Bing, Yandex, Naver, Seznam)
@@ -65,6 +66,8 @@ export const submitAll = internalAction({
     const fixed = [
       "/", "/recalls", "/recalls/cpsc", "/recalls/fda", "/recalls/fsis", "/recalls/archive",
       "/pricing", "/about", "/developers", "/mcp", "/guides",
+      ...GUIDES.map((guide) => `/guides/${guide.slug}`),
+      "/contact", "/terms", "/privacy", "/refunds",
     ];
     let lastStatus = await post(fixed);
     let submitted = fixed.length;
