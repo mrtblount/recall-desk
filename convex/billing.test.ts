@@ -246,6 +246,22 @@ test("complimentary Plus is a flag on the account, with no subscription", async 
   expect(plan).toMatchObject({ plan: "plus", complimentary: true, subscription: null, canManageBilling: false });
 });
 
+test("the owner's gift by account id turns Plus on and off, and says so when there is no such desk", async () => {
+  const t = setup();
+  const userId = await newUser(t);
+  const as = t.withIdentity({ subject: `${userId}|s` });
+  expect(await as.query(api.billing.myPlan, {})).toMatchObject({ plan: "free", complimentary: false });
+
+  expect(await t.mutation(internal.billing.setComplimentaryForUser, { userId, on: true })).toBe("updated");
+  expect(await as.query(api.billing.myPlan, {})).toMatchObject({ plan: "plus", complimentary: true });
+
+  expect(await t.mutation(internal.billing.setComplimentaryForUser, { userId, on: false })).toBe("updated");
+  expect(await as.query(api.billing.myPlan, {})).toMatchObject({ plan: "free", complimentary: false });
+
+  await t.run(async (ctx) => await ctx.db.delete("users", userId));
+  expect(await t.mutation(internal.billing.setComplimentaryForUser, { userId, on: true })).toBe("no such account");
+});
+
 test("myPlan is null when signed out and never claims billing is ready without both Stripe secrets", async () => {
   const t = setup();
   expect(await t.query(api.billing.myPlan, {})).toBeNull();

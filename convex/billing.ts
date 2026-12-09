@@ -330,6 +330,170 @@ export const setComplimentary = internalMutation({
   },
 });
 
+/** The same gift, for an account known by its id (the refund tool below
+ * reads the id from the subscription, so it never handles an address). */
+export const setComplimentaryForUser = internalMutation({
+  args: { userId: v.id("users"), on: v.boolean() },
+  returns: v.union(v.literal("updated"), v.literal("no such account")),
+  handler: async (ctx, args) => {
+    const user = await ctx.db.get("users", args.userId);
+    if (user === null) return "no such account";
+    await ctx.db.patch("users", user._id, { plusComp: args.on ? true : undefined });
+    return "updated";
+  },
+});
+
+function secondsToIso(seconds: unknown): string | null {
+  return typeof seconds === "number" && seconds > 0 ? new Date(seconds * 1000).toISOString() : null;
+}
+
+/** When the period a subscription has paid for ends. Newer Stripe API
+ * versions keep this on the subscription's items, older ones on the
+ * subscription itself; read whichever is there. */
+function paidThrough(subscription: Stripe.Subscription): string | null {
+  const onItem = (subscription.items?.data?.[0] as { current_period_end?: number } | undefined)?.current_period_end;
+  return secondsToIso(onItem ?? (subscription as unknown as { current_period_end?: number }).current_period_end);
+}
+
+function stripeMessage(error: unknown): string {
+  return (error instanceof Error ? error.message : String(error)).slice(0, 300);
+}
+
+/**
+ * Owner tool: every subscription in the Stripe account, without names or
+ * addresses. Use it to find the id the refund tool needs.
+ *   npx convex run billing:listSubscribers '{}' --prod
+ */
+export const listSubscribers = internalAction({
+  args: {},
+  returns: v.array(
+    v.object({
+      subscriptionId: v.string(),
+      status: v.string(),
+      stopsAtPeriodEnd: v.boolean(),
+      paidThrough: v.union(v.string(), v.null()),
+      startedAt: v.union(v.string(), v.null()),
+      linkedToADesk: v.boolean(),
+    }),
+  ),
+  handler: async () => {
+    const list = await stripe().subscriptions.list({ status: "all", limit: 50 });
+    return list.data.map((subscription) => ({
+      subscriptionId: subscription.id,
+      status: subscription.status,
+      stopsAtPeriodEnd: subscription.cancel_at_period_end === true,
+      paidThrough: paidThrough(subscription),
+      startedAt: secondsToIso(subscription.created),
+      linkedToADesk: typeof subscription.metadata?.userId === "string" && subscription.metadata.userId !== "",
+    }));
+  },
+});
+
+/**
+ * Owner tool: give back the payment made on a subscription. Optionally keep
+ * the desk on Plus as a gift, and optionally stop the subscription renewing.
+ *   npx convex run billing:refundSubscription \
+ *     '{"subscriptionId":"sub_...","keepPlus":true,"stopRenewal":true,"confirm":false}' --prod
+ *
+ * It moves real money, so it is deliberately narrow:
+ * - Internal: no client can call it. Run it only on the owner's word.
+ * - `confirm: false` changes nothing and reports what it would do.
+ * - It refunds one payment in full, and only when the customer has exactly
+ *   one successful payment that has not been refunded. Anything else is for
+ *   the Stripe Dashboard, where a person can see what they are choosing.
+ * - Steps run in the order that is safe to stop at: the gift first (so the
+ *   desk never drops to Free in between), then the refund, then the renewal.
+ *   A step that fails stops the ones after it, and the answer says which.
+ */
+export const refundSubscription = internalAction({
+  args: {
+    subscriptionId: v.string(),
+    keepPlus: v.boolean(),
+    stopRenewal: v.boolean(),
+    confirm: v.boolean(),
+  },
+  returns: v.object({
+    subscriptionStatus: v.string(),
+    paidThrough: v.union(v.string(), v.null()),
+    payment: v.union(v.null(), v.object({ id: v.string(), amount: v.number(), currency: v.string() })),
+    keepPlus: v.string(),
+    refund: v.string(),
+    stopRenewal: v.string(),
+  }),
+  handler: async (ctx, args) => {
+    const client = stripe();
+    const subscription = await client.subscriptions.retrieve(args.subscriptionId);
+    const customerId = typeof subscription.customer === "string" ? subscription.customer : subscription.customer.id;
+    const intents = await client.paymentIntents.list({ customer: customerId, limit: 20, expand: ["data.latest_charge"] });
+    const paid = intents.data.filter((intent) => intent.status === "succeeded");
+    const base = {
+      subscriptionStatus: subscription.status,
+      paidThrough: paidThrough(subscription),
+      keepPlus: "not done",
+      refund: "not done",
+      stopRenewal: "not done",
+    };
+    if (paid.length !== 1) {
+      return { ...base, payment: null, refund: `stopped: this customer has ${paid.length} successful payments; this tool only handles exactly one` };
+    }
+    const intent = paid[0];
+    const charge = typeof intent.latest_charge === "object" && intent.latest_charge !== null ? intent.latest_charge : null;
+    const payment = { id: intent.id, amount: intent.amount_received / 100, currency: intent.currency };
+    const alreadyRefunded = charge !== null && (charge.refunded === true || charge.amount_refunded > 0);
+    const userId = subscription.metadata?.userId;
+    if (!args.confirm) {
+      return {
+        ...base,
+        payment,
+        keepPlus: !args.keepPlus ? "not asked" : typeof userId === "string" && userId !== "" ? "would do" : "cannot: the subscription is not linked to a desk",
+        refund: alreadyRefunded ? "already refunded" : "would do",
+        stopRenewal: !args.stopRenewal ? "not asked" : subscription.cancel_at_period_end ? "already set" : "would do",
+      };
+    }
+
+    let keepPlus = "not asked";
+    if (args.keepPlus) {
+      if (typeof userId !== "string" || userId === "") {
+        return { ...base, payment, keepPlus: "stopped: the subscription is not linked to a desk" };
+      }
+      const outcome: "updated" | "no such account" = await ctx.runMutation(internal.billing.setComplimentaryForUser, {
+        userId: userId as Id<"users">,
+        on: true,
+      });
+      if (outcome !== "updated") return { ...base, payment, keepPlus: "stopped: no desk has that id" };
+      keepPlus = "done";
+    }
+
+    let refund = "already refunded";
+    if (!alreadyRefunded) {
+      try {
+        const made = await client.refunds.create(
+          { payment_intent: intent.id, reason: "requested_by_customer" },
+          { idempotencyKey: `recalldesk-refund-${intent.id}` },
+        );
+        refund = `done (${made.id}, ${made.status ?? "status unknown"})`;
+      } catch (error) {
+        return { ...base, payment, keepPlus, refund: `failed: ${stripeMessage(error)}` };
+      }
+    }
+
+    let stopRenewal = "not asked";
+    if (args.stopRenewal) {
+      if (subscription.cancel_at_period_end) {
+        stopRenewal = "already set";
+      } else {
+        try {
+          await client.subscriptions.update(subscription.id, { cancel_at_period_end: true });
+          stopRenewal = "done";
+        } catch (error) {
+          stopRenewal = `failed: ${stripeMessage(error)}`;
+        }
+      }
+    }
+    return { ...base, payment, keepPlus, refund, stopRenewal };
+  },
+});
+
 // ---- one-time Stripe setup (run by the owner's agent, never by a client) ----
 
 /** Every event the component's webhook route knows how to apply. */
