@@ -184,7 +184,11 @@ test("CPSC: the public recall number is printed the way the notice prints it", (
   expect(cpscRecallNumber(" 00123 ")).toBe("00-123");
   expect(cpscRecallNumber("")).toBeUndefined();
   expect(cpscRecallNumber(null)).toBeUndefined();
-  expect(cpscRecallNumber("26554A")).toBe("26554A");
+  // Older releases covered several recalls: the notice prints "99-003b".
+  expect(cpscRecallNumber("99003b")).toBe("99-003b");
+  expect(cpscRecallNumber("99-003a")).toBe("99-003a");
+  expect(cpscRecallNumber("2655")).toBe("2655");
+  expect(cpscRecallNumber("26554AB")).toBe("26554AB");
 });
 
 const cpscRecord = {
@@ -244,12 +248,12 @@ test("CPSC: the service's own error reply fails the run instead of passing as an
   await vi.runAllTimersAsync();
   await outcome;
   // It asked again before giving up, did not ask forever, and asked the
-  // second and third time at an address the service has no stored answer for.
-  expect(asked).toEqual([
-    "?format=json&LastPublishDateStart=2026-12-01",
-    "?format=json&LastPublishDateStart=2026-12-01&try=2",
-    "?format=json&LastPublishDateStart=2026-12-01&try=3",
-  ]);
+  // second and third time at addresses the service has no stored answer for.
+  expect(asked).toHaveLength(3);
+  expect(asked[0]).toBe("?format=json&LastPublishDateStart=2026-12-01");
+  expect(asked[1]).toMatch(/^\?format=json&LastPublishDateStart=2026-12-01&try=[a-z0-9]+$/);
+  expect(asked[2]).toMatch(/^\?format=json&LastPublishDateStart=2026-12-01&try=[a-z0-9]+$/);
+  expect(new Set(asked).size).toBe(3);
 });
 
 test("CPSC: a momentary failure is ridden out", async () => {

@@ -170,12 +170,14 @@ export function reconcileTitle(title: string, url: string, evidence: string): st
 }
 
 /** CPSC's public recall number as its notices print it: the service sends
- * "26554" for recall 26-554. Anything in another shape is kept as sent. */
+ * "26554" for recall 26-554, and "99003b" for 99-003b (older releases covered
+ * several recalls, told apart by a letter; both checked against the notices
+ * on 2026-12-09). Anything in another shape is kept as sent. */
 export function cpscRecallNumber(raw: unknown): string | undefined {
   const text = asString(raw).trim();
   if (text === "") return undefined;
-  const digits = /^(\d{2})-?(\d{3})$/.exec(text);
-  return digits !== null ? `${digits[1]}-${digits[2]}` : cap(text, 40);
+  const parts = /^(\d{2})-?(\d{3})([A-Za-z]?)$/.exec(text);
+  return parts !== null ? `${parts[1]}-${parts[2]}${parts[3]}` : cap(text, 40);
 }
 
 /** The service reports its own failures as a record: HTTP 200, RecallID 0 and
@@ -197,8 +199,9 @@ function serviceError(rec: unknown): string | null {
  * the exact same address, failures included (measured 2026-12-09 with its
  * database down: an address answered earlier came back in 80 ms, the same
  * request with one more parameter waited 15 seconds and failed). So the
- * second and third tries add a parameter the service ignores, which gets a
- * fresh answer instead of the stored failure.
+ * second and third tries add a parameter the service ignores, with a value
+ * it has never seen, which gets a fresh answer instead of the stored failure.
+ * (A fixed value would be stored in its turn: "&try=2" was, for an hour.)
  */
 async function serviceRecords(url: string, timeoutMs: number, tries = 3): Promise<unknown[]> {
   let failure = "no answer";
@@ -208,7 +211,9 @@ async function serviceRecords(url: string, timeoutMs: number, tries = 3): Promis
     const gaveUp = new AbortController();
     const timer = setTimeout(() => gaveUp.abort(), timeoutMs);
     try {
-      const res = await fetch(attempt === 0 ? url : `${url}&try=${attempt + 1}`, { signal: gaveUp.signal });
+      const res = await fetch(attempt === 0 ? url : `${url}&try=${Date.now().toString(36)}${attempt}`, {
+        signal: gaveUp.signal,
+      });
       if (!res.ok) {
         failure = `CPSC API returned ${res.status}`;
         continue;
@@ -484,7 +489,11 @@ export const storedRowsToRepair = internalQuery({
         [row.productDesc, row.brandNames.join(" "), row.description, row.consumerContact ?? ""].join(" "),
       );
       if (title !== row.title) wrongTitles.push({ row, title });
-      if (row.recallNumber === undefined) missingNumbers.push(row.sourceId);
+      // No number yet, or one stored before its printed form was known
+      // ("99003b" for 99-003b): either way the record is read again.
+      if (row.recallNumber === undefined || cpscRecallNumber(row.recallNumber) !== row.recallNumber) {
+        missingNumbers.push(row.sourceId);
+      }
     }
     return {
       checked: page.page.length,
