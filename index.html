@@ -136,6 +136,12 @@
                 </div>
                 <p class="hero-note">Your receipts in. One less thing on your mind.</p>
               </div>
+              <!-- Here, not only in the app, so the browser starts fetching it
+                   with the page instead of after the script has run. Keep in
+                   step with heroArt in src/App.tsx. -->
+              <div class="hero-art">
+                <img src="/src/assets/hero-collage-960.webp" srcset="/src/assets/hero-collage-640.webp 640w, /src/assets/hero-collage-960.webp 960w, /src/assets/hero-collage-1254.webp 1254w" sizes="(max-width: 600px) calc(100vw - 20px), (max-width: 820px) 57vw, min(55vw, 714px)" width="1254" height="1254" alt="A sculptural paper receipt arches over an espresso machine, sage speaker, and travel mug." fetchpriority="high">
+              </div>
             </section>
             <section class="prerender-more">
               <h2>How Recall Desk works</h2>

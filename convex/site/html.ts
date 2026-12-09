@@ -102,12 +102,12 @@ export type PageMeta = {
 };
 
 const CSS = `
-@font-face{font-family:"Barlow Condensed";font-weight:700;font-display:swap;src:url("/fonts/BarlowCondensed-700.ttf") format("truetype")}
-@font-face{font-family:"Barlow Condensed";font-weight:800;font-display:swap;src:url("/fonts/BarlowCondensed-800.ttf") format("truetype")}
-@font-face{font-family:"Barlow Condensed";font-weight:900;font-display:swap;src:url("/fonts/BarlowCondensed-900.ttf") format("truetype")}
-@font-face{font-family:"DM Sans";font-weight:400;font-display:swap;src:url("/fonts/DMSans-400.ttf") format("truetype")}
-@font-face{font-family:"DM Sans";font-weight:600;font-display:swap;src:url("/fonts/DMSans-600.ttf") format("truetype")}
-@font-face{font-family:"DM Sans";font-weight:700;font-display:swap;src:url("/fonts/DMSans-700.ttf") format("truetype")}
+@font-face{font-family:"Barlow Condensed";font-weight:700;font-display:swap;src:url("/fonts/BarlowCondensed-700.woff2") format("woff2")}
+@font-face{font-family:"Barlow Condensed";font-weight:800;font-display:swap;src:url("/fonts/BarlowCondensed-800.woff2") format("woff2")}
+@font-face{font-family:"Barlow Condensed";font-weight:900;font-display:swap;src:url("/fonts/BarlowCondensed-900.woff2") format("woff2")}
+@font-face{font-family:"DM Sans";font-weight:400;font-display:swap;src:url("/fonts/DMSans-400.woff2") format("woff2")}
+@font-face{font-family:"DM Sans";font-weight:600;font-display:swap;src:url("/fonts/DMSans-600.woff2") format("woff2")}
+@font-face{font-family:"DM Sans";font-weight:700;font-display:swap;src:url("/fonts/DMSans-700.woff2") format("woff2")}
 :root{--paper:#f6f5f0;--ink:#171a19;--muted:#5d605a;--line:#cdcdc5;--orange:#f24b23;--orange-hover:#da3d19;--alert:#c23614;--sage:#4f8a5f;--dark:#141816;--display:"Barlow Condensed","Arial Narrow",Impact,sans-serif;--body:"DM Sans",Arial,sans-serif;--mono:ui-monospace,"SFMono-Regular",Consolas,monospace;--gutter:clamp(20px,4.1vw,56px)}
 *,*::before,*::after{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%;overflow-x:hidden}

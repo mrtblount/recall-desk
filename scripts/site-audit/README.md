@@ -1,6 +1,6 @@
 # Site audit
 
-Two read-only checks of the public site. Neither changes anything.
+Three read-only checks of the public site. None changes anything.
 
 ## Every page, as a crawler reads it
 
@@ -27,3 +27,19 @@ Loads each path in WebKit (Safari's engine) at 320, 375, 393, 402 and 430px
 and reports anything that makes the page wider than the screen or lets it be
 panned sideways. It needs a `playwright-core` package and Playwright's WebKit
 build; it is not a dependency of this project.
+
+## How fast a page loads on a phone
+
+```sh
+node scripts/site-audit/page_speed.cjs <path-to-playwright-core> https://www.recalldesk.store / /recalls /pricing
+```
+
+Loads each path in Chromium the way Lighthouse's mobile test does (phone
+screen, processor slowed four times, slow 4G, empty cache), three times, and
+reports the middle run: first paint, largest paint and what it was, layout
+shift, time the main thread was blocked, and the bytes by kind. Anything over
+a "good" limit is listed at the end.
+
+These are lab numbers. The Core Web Vitals Google ranks on come from real
+visitors and show up in Search Console after about a month of traffic.
+

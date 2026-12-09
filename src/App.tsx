@@ -6,7 +6,15 @@ import { api } from "../convex/_generated/api";
 import type { Doc, Id } from "../convex/_generated/dataModel";
 import { FREE_ITEM_LIMIT, PLUS_ITEM_LIMIT, PLUS_PRICE_USD, type BillingInterval } from "../convex/plans";
 import { displayTitle, hazardShort as hazardLine } from "../convex/site/text";
-import heroCollage from "./assets/hero-collage.webp";
+// The hero picture in three widths, encoded from assets/hero-collage.webp
+// (the full-quality master, which is not shipped). The browser takes the
+// smallest that is sharp on its screen; index.html lists the same three.
+import hero640 from "./assets/hero-collage-640.webp";
+import hero960 from "./assets/hero-collage-960.webp";
+import hero1254 from "./assets/hero-collage-1254.webp";
+/** How wide the hero picture is drawn: almost the full screen on a phone,
+ * a little over half of it on a tablet, and never more than 714px. */
+const HERO_SIZES = "(max-width: 600px) calc(100vw - 20px), (max-width: 820px) 57vw, min(55vw, 714px)";
 import { ImagePrepError, prepareReceiptImage } from "./lib/imagePrep";
 import { mailtoHref } from "./lib/mailto";
 import { prefillFor } from "./lib/prefill";
@@ -1723,7 +1731,18 @@ export default function App() {
 
   const heroArt = (slip: ReactNode) => (
     <div className="hero-art">
-      <img src={heroCollage} width={1254} height={1254} alt="A sculptural paper receipt arches over an espresso machine, sage speaker, and travel mug." fetchPriority="high" decoding="async" />
+      <img
+        src={hero960}
+        srcSet={`${hero640} 640w, ${hero960} 960w, ${hero1254} 1254w`}
+        sizes={HERO_SIZES}
+        width={1254}
+        height={1254}
+        alt="A sculptural paper receipt arches over an espresso machine, sage speaker, and travel mug."
+        fetchPriority="high"
+        // The static page already shows this picture; decoding in step with
+        // the swap keeps it from blinking when the app takes over.
+        decoding="sync"
+      />
       <div className="scan-zone" aria-hidden="true"><span className="scan-bracket scan-bracket--top" /><span className="scan-bracket scan-bracket--bottom" /><span className="scan-line" /></div>
       {slip}
     </div>
