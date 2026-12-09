@@ -578,7 +578,7 @@ const serviceRecord = (id: number, number: string | null) => ({
  * Run something that waits on timers (the pauses between tries) without
  * waiting for real: the clock moves a second at a time, and real work such as
  * hashing gets a turn in between, until it settles. Five minutes of clock at
- * most, so the 30-minute retry it may schedule never fires here.
+ * most, so the ten-minute retry it may schedule never fires here.
  */
 const realTimeout = globalThis.setTimeout;
 async function withClock<T>(start: () => Promise<T>): Promise<T> {
@@ -654,7 +654,7 @@ test("a service that answers some requests and not others still makes progress",
 test("a failing service pauses the backfill with one retry waiting, however often it is started", async () => {
   const t = convexTest(schema, modules);
   await t.mutation(internal.recalls.upsertBatchFromCrawl, {
-    docs: ["20001", "20002", "20003", "20004"].map((sourceId) =>
+    docs: ["20001", "20002", "20003", "20004", "20005", "20006"].map((sourceId) =>
       doc({ sourceId, contentHash: sourceId, url: `https://www.cpsc.gov/Recalls/2026/${sourceId}` }),
     ),
   });
@@ -670,8 +670,8 @@ test("a failing service pauses the backfill with one retry waiting, however ofte
   let asked = 0;
   const start = () => withClock(() => t.action(internal.crawl.cpsc.backfillRecallNumbers, {}));
   expect(await start()).toEqual({ fetched: 0, numbered: 0, notFound: 0, done: false, waitingOnService: true });
-  // Three records in a row without an answer (three tries each) and it stopped: the fourth was not asked for.
-  expect(asked).toBe(9);
+  // Five records in a row without an answer (three tries each) and it stopped: the sixth was not asked for.
+  expect(asked).toBe(15);
   expect(await t.query(internal.crawl.cpsc.backfillsWaiting, {})).toBe(1);
   // Started by hand a second time: still one retry waiting, not two.
   expect(await start()).toMatchObject({ done: false, waitingOnService: true });

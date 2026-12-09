@@ -539,10 +539,18 @@ export const reconcileStoredTitles = internalAction({
 /** One run stays well inside an action's ten minutes, however slow the
  * service is being; the rest is handed to a new run. */
 const BACKFILL_RUN_MS = 5 * 60 * 1000;
-const BACKFILL_RETRY_MS = 30 * 60 * 1000;
-const BACKFILL_MAX_ATTEMPTS = 96;
-/** This many records in a row without an answer and the run stops for now. */
-const BACKFILL_FAILURES_IN_A_ROW = 3;
+const BACKFILL_RETRY_MS = 10 * 60 * 1000;
+/** Two days of retries. */
+const BACKFILL_MAX_ATTEMPTS = 288;
+/** The service fails in bursts of some tens of seconds (measured 2026-12-09:
+ * nine failures in twenty seconds from here while requests a minute either
+ * side were answered). After a record gets no answer, wait this long before
+ * asking for the next one, so the run steps past a burst instead of spending
+ * all its tries inside it. */
+const BACKFILL_BURST_PAUSE_MS = 15 * 1000;
+/** This many records in a row without an answer (about two minutes of
+ * nothing but failures) and the run stops for now. */
+const BACKFILL_FAILURES_IN_A_ROW = 5;
 
 /** Runs of the backfill that are scheduled and have not started. */
 export const backfillsWaiting = internalQuery({
@@ -560,10 +568,11 @@ export const backfillsWaiting = internalQuery({
  * through the normal upsert: an unchanged notice only gains its number.
  *
  * Written for a service that is having a bad day. What was read is stored
- * before anything else happens. A run that has used five minutes hands the
- * rest to a new run. A run stopped by a failure comes back to the same place
- * in 30 minutes, for two days, and only one such retry is ever waiting, so
- * starting the backfill by hand twice does not start two chains.
+ * before anything else happens. A record that gets no answer is left for the
+ * next run. A run that has used five minutes hands the rest to a new run. A
+ * run stopped by failures comes back in ten minutes, for two days, and only
+ * one such retry is ever waiting, so starting the backfill by hand twice does
+ * not start two chains.
  */
 export const backfillRecallNumbers = internalAction({
   args: {
@@ -589,7 +598,7 @@ export const backfillRecallNumbers = internalAction({
     let skipped = 0;
     let failuresInARow = 0;
     const tally = (done: boolean, waitingOnService: boolean) => ({ fetched, numbered, notFound, done, waitingOnService });
-    /** Come back in 30 minutes, unless a retry is already waiting or the two days are up. */
+    /** Come back in ten minutes, unless a retry is already waiting or the two days are up. */
     const retryLater = async (from: string | null): Promise<string> => {
       const waiting: number = await ctx.runQuery(internal.crawl.cpsc.backfillsWaiting, {});
       if (waiting > 0) return "a retry is already waiting";
@@ -599,7 +608,7 @@ export const backfillRecallNumbers = internalAction({
         attempt: attempt + 1,
         retry: true,
       });
-      return "retrying in 30 minutes";
+      return "retrying in 10 minutes";
     };
     // Another retry is already waiting: one chain is enough.
     if (args.retry === true && (await ctx.runQuery(internal.crawl.cpsc.backfillsWaiting, {})) > 0) {
@@ -628,6 +637,7 @@ export const backfillRecallNumbers = internalAction({
             skipped++;
             failuresInARow++;
             if (failuresInARow >= BACKFILL_FAILURES_IN_A_ROW) throw error;
+            await new Promise((resolve) => setTimeout(resolve, BACKFILL_BURST_PAUSE_MS));
             continue;
           }
           failuresInARow = 0;
