@@ -146,7 +146,8 @@ export function recallPage(
   const sections: string[] = [];
   if (closed) {
     sections.push(
-      `<section class="section"><p class="note">This ${kind} is closed. It is listed for reference, and the remedy below may no longer be available. Check the official source for current status.</p></section>`,
+      // A notice, not a section of the page: it has no heading of its own.
+      `<div class="section" role="note"><p class="note">This ${kind} is closed. It is listed for reference, and the remedy below may no longer be available. Check the official source for current status.</p></div>`,
     );
   }
   // A record can arrive without hazard text; an empty section says nothing.

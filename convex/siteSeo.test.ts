@@ -271,6 +271,21 @@ describe("recall page titles", () => {
   });
 });
 
+describe("recall page sections", () => {
+  test("every section has a heading, also on a closed notice and one with no hazard text", () => {
+    for (const overrides of [{}, { status: "closed" }, { hazard: "" }, { status: "closed", hazard: "", remedySummary: "" }]) {
+      const html = recallPage(site, { slug: "s", updatedAt: 1, recall: recall(overrides) as never, related: [] });
+      const sections = html.match(/<section\b[\s\S]*?<\/section>/g) ?? [];
+      expect(sections.length).toBeGreaterThan(0);
+      for (const section of sections) expect(section).toMatch(/<h[2-6]\b/);
+      // No heading left standing over an empty paragraph.
+      expect(html).not.toMatch(/<p class="hazard"><\/p>/);
+    }
+    const closed = recallPage(site, { slug: "s", updatedAt: 1, recall: recall({ status: "closed" }) as never, related: [] });
+    expect(closed).toContain('<div class="section" role="note">');
+  });
+});
+
 describe("the number a notice is cited by", () => {
   test("is the number printed on the notice, which for the CPSC is not its record id", () => {
     expect(publicNumber(fda())).toBe("D-0785-2026");
