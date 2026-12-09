@@ -203,6 +203,10 @@ function serviceError(rec: unknown): string | null {
  * it has never seen, which gets a fresh answer instead of the stored failure.
  * (A fixed value would be stored in its turn: "&try=2" was, for an hour.)
  */
+/** The agency's network turned the request away (403 or 429): it has had
+ * enough of us for now, and asking again at once only makes that last. */
+class Refused extends Error {}
+
 async function serviceRecords(url: string, timeoutMs: number, tries = 3): Promise<unknown[]> {
   let failure = "no answer";
   for (let attempt = 0; attempt < tries; attempt++) {
@@ -214,6 +218,9 @@ async function serviceRecords(url: string, timeoutMs: number, tries = 3): Promis
       const res = await fetch(attempt === 0 ? url : `${url}&try=${Date.now().toString(36)}${attempt}`, {
         signal: gaveUp.signal,
       });
+      if (res.status === 403 || res.status === 429) {
+        throw new Refused(`CPSC API refused the request (${res.status})`);
+      }
       if (!res.ok) {
         failure = `CPSC API returned ${res.status}`;
         continue;
@@ -230,6 +237,7 @@ async function serviceRecords(url: string, timeoutMs: number, tries = 3): Promis
       }
       return json;
     } catch (error) {
+      if (error instanceof Refused) throw error;
       failure = gaveUp.signal.aborted
         ? `CPSC API did not answer in ${Math.round(timeoutMs / 1000)} seconds`
         : `CPSC API request failed: ${String(error)}`;
@@ -567,6 +575,10 @@ const BACKFILL_BURST_PAUSE_MS = 15 * 1000;
 /** This many records in a row without an answer (about two minutes of
  * nothing but failures) and the run stops for now. */
 const BACKFILL_FAILURES_IN_A_ROW = 5;
+/** Between records. The agency's network refused us (403) after about 550
+ * lookups in ten minutes on 2026-12-09; at this pace the same number takes
+ * fourteen. A one-off job has no reason to hurry. */
+const BACKFILL_SPACING_MS = 1500;
 
 /** Runs of the backfill that are scheduled and have not started. */
 export const backfillsWaiting = internalQuery({
@@ -649,6 +661,8 @@ export const backfillRecallNumbers = internalAction({
             // takes 15 seconds to say so, and this run has five minutes.
             json = await serviceRecords(`${API_BASE}&RecallID=${encodeURIComponent(sourceId)}`, 20_000, 2);
           } catch (error) {
+            // Turned away: stop now and come back later.
+            if (error instanceof Refused) throw error;
             // One record failing is not the service being down: it answers
             // some requests and not others on a bad day. Leave this record
             // for the next run and go on; stop only when several in a row fail.
@@ -660,6 +674,7 @@ export const backfillRecallNumbers = internalAction({
           }
           failuresInARow = 0;
           fetched++;
+          await new Promise((resolve) => setTimeout(resolve, BACKFILL_SPACING_MS));
           const record = json.find(
             (raw) =>
               typeof raw === "object" && raw !== null && String((raw as Record<string, unknown>).RecallID) === sourceId,

@@ -612,9 +612,11 @@ test("the backfill gives stored CPSC rows their printed number and leaves a with
     // 20002 has been withdrawn by the service.
     return new Response(JSON.stringify(id === "20001" ? [serviceRecord(20001, "26701")] : []), { status: 200 });
   });
-  expect(await t.action(internal.crawl.cpsc.backfillRecallNumbers, {})).toEqual({
+  // (withClock: the job spaces its requests out, and the test does not wait for that.)
+  expect(await withClock(() => t.action(internal.crawl.cpsc.backfillRecallNumbers, {}))).toEqual({
     fetched: 2, numbered: 1, notFound: 1, done: true, waitingOnService: false,
   });
+  vi.useRealTimers();
   expect(asked.sort()).toEqual(["20001", "20002"]);
   const numbers = await t.run(async (ctx) =>
     Object.fromEntries((await ctx.db.query("recalls").collect()).map((r) => [r.sourceId, r.recallNumber ?? null])),
@@ -622,7 +624,9 @@ test("the backfill gives stored CPSC rows their printed number and leaves a with
   expect(numbers).toEqual({ "20001": "26-701", "20002": null, "019-2026": null });
   // Run again: only the withdrawn record is still asked about, and nothing changes.
   asked.length = 0;
-  expect(await t.action(internal.crawl.cpsc.backfillRecallNumbers, {})).toMatchObject({ numbered: 0, notFound: 1, done: true });
+  expect(await withClock(() => t.action(internal.crawl.cpsc.backfillRecallNumbers, {}))).toMatchObject({
+    numbered: 0, notFound: 1, done: true,
+  });
   expect(asked).toEqual(["20002"]);
 });
 
@@ -675,6 +679,25 @@ test("a failing service pauses the backfill with one retry waiting, however ofte
   expect(await t.query(internal.crawl.cpsc.backfillsWaiting, {})).toBe(1);
   // Started by hand a second time: still one retry waiting, not two.
   expect(await start()).toMatchObject({ done: false, waitingOnService: true });
+  expect(await t.query(internal.crawl.cpsc.backfillsWaiting, {})).toBe(1);
+});
+
+test("turned away by the agency's network, the backfill stops at once and comes back later", async () => {
+  const t = convexTest(schema, modules);
+  await t.mutation(internal.recalls.upsertBatchFromCrawl, {
+    docs: ["20001", "20002", "20003"].map((sourceId) =>
+      doc({ sourceId, contentHash: sourceId, url: `https://www.cpsc.gov/Recalls/2026/${sourceId}` }),
+    ),
+  });
+  let asked = 0;
+  vi.stubGlobal("fetch", async () => {
+    asked++;
+    return new Response("Access Denied", { status: 403 });
+  });
+  const outcome = await withClock(() => t.action(internal.crawl.cpsc.backfillRecallNumbers, {}));
+  expect(outcome).toEqual({ fetched: 0, numbered: 0, notFound: 0, done: false, waitingOnService: true });
+  // One request, not two tries each on five records.
+  expect(asked).toBe(1);
   expect(await t.query(internal.crawl.cpsc.backfillsWaiting, {})).toBe(1);
 });
 
