@@ -187,6 +187,40 @@ function serviceError(rec: unknown): string | null {
   return r.RecallID === 0 && /^error\b/i.test(asString(r.Title)) ? cap(asString(r.Title), 200) : null;
 }
 
+/**
+ * One request to the service, as an array of records. It fails for a moment
+ * now and then (a 503, or its error record under HTTP 200), so a request is
+ * tried up to three times, a few seconds apart, before the caller's run is
+ * failed and left to its own retry.
+ */
+async function serviceRecords(url: string): Promise<unknown[]> {
+  let failure = "no answer";
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 2000 * attempt));
+    try {
+      const res = await fetch(url);
+      if (!res.ok) {
+        failure = `CPSC API returned ${res.status}`;
+        continue;
+      }
+      const json: unknown = await res.json();
+      if (!Array.isArray(json)) {
+        failure = "CPSC API: expected a JSON array";
+        continue;
+      }
+      const reported = json.map(serviceError).find((message) => message !== null);
+      if (reported !== undefined && reported !== null) {
+        failure = `CPSC API reported a failure: ${reported}`;
+        continue;
+      }
+      return json;
+    } catch (error) {
+      failure = `CPSC API request failed: ${String(error)}`;
+    }
+  }
+  throw new Error(failure);
+}
+
 function mapRecall(rec: Record<string, unknown>): Omit<CrawlDoc, "contentHash"> | null {
   const recallId = rec.RecallID;
   const rawTitle = cap(asString(rec.Title), 500);
@@ -297,20 +331,9 @@ export async function fetchAndMapCpsc(
   // Window on LAST PUBLISH date, not recall date: CPSC republishes old
   // recalls when they change (verified live 2026-09-06: 15 of 46 records
   // republished in a two-week window had RecallDates outside it).
-  const res = await fetch(`${API_BASE}&LastPublishDateStart=${since}`);
-  if (!res.ok) {
-    throw new Error(`CPSC API returned ${res.status}`);
-  }
-  const json: unknown = await res.json();
-  if (!Array.isArray(json)) {
-    throw new Error("CPSC API: expected a JSON array");
-  }
-  // A failed lookup must fail the run, so the feed is retried and is not
-  // recorded as checked.
-  const failure = json.map(serviceError).find((message) => message !== null);
-  if (failure !== undefined && failure !== null) {
-    throw new Error(`CPSC API reported a failure: ${failure}`);
-  }
+  // A lookup that fails (also when the service says so under HTTP 200) fails
+  // the run, so the feed is retried and is not recorded as checked.
+  const json = await serviceRecords(`${API_BASE}&LastPublishDateStart=${since}`);
   const docs: CrawlDoc[] = [];
   let skipped = 0;
   for (const raw of json) {
@@ -540,12 +563,7 @@ export const backfillRecallNumbers = internalAction({
       const docs: CrawlDoc[] = [];
       try {
         for (const sourceId of page.missingNumbers) {
-          const res = await fetch(`${API_BASE}&RecallID=${encodeURIComponent(sourceId)}`);
-          if (!res.ok) throw new Error(`CPSC API returned ${res.status}`);
-          const json: unknown = await res.json();
-          if (!Array.isArray(json)) throw new Error("CPSC API: expected a JSON array");
-          const failure = json.map(serviceError).find((message) => message !== null);
-          if (failure !== undefined && failure !== null) throw new Error(failure);
+          const json = await serviceRecords(`${API_BASE}&RecallID=${encodeURIComponent(sourceId)}`);
           fetched++;
           const record = json.find(
             (raw) =>

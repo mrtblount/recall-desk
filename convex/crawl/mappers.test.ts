@@ -101,6 +101,7 @@ test("FSIS helpers: entity decoding and remedy extraction stay verbatim", () => 
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 const CPSC_BASE = "https://www.cpsc.gov/Recalls/2026/";
@@ -227,10 +228,34 @@ test("CPSC: the public number is not part of the content hash, so reading it nev
   expect((await hashed(content)).contentHash).toBe(withNumber.contentHash);
 });
 
-test("CPSC: the service's own error reply fails the run instead of passing as an empty result", async () => {
+const SERVICE_ERROR = [
   // Seen 2026-12-09, with HTTP 200.
-  respondWith([
-    { RecallID: 0, RecallNumber: null, URL: null, Title: "Error retrieving Recalls: The underlying provider failed on Open." },
-  ]);
-  await expect(fetchAndMapCpsc("2026-12-01")).rejects.toThrow(/reported a failure: Error retrieving Recalls/);
+  { RecallID: 0, RecallNumber: null, URL: null, Title: "Error retrieving Recalls: The underlying provider failed on Open." },
+];
+
+test("CPSC: the service's own error reply fails the run instead of passing as an empty result", async () => {
+  vi.useFakeTimers();
+  let asked = 0;
+  vi.stubGlobal("fetch", async () => {
+    asked++;
+    return new Response(JSON.stringify(SERVICE_ERROR), { status: 200 });
+  });
+  const outcome = expect(fetchAndMapCpsc("2026-12-01")).rejects.toThrow(/reported a failure: Error retrieving Recalls/);
+  await vi.runAllTimersAsync();
+  await outcome;
+  // It asked again before giving up, and did not ask forever.
+  expect(asked).toBe(3);
+});
+
+test("CPSC: a momentary failure is ridden out", async () => {
+  vi.useFakeTimers();
+  const answers = [
+    new Response("busy", { status: 503 }),
+    new Response(JSON.stringify(SERVICE_ERROR), { status: 200 }),
+    new Response(JSON.stringify([cpscRecord]), { status: 200 }),
+  ];
+  vi.stubGlobal("fetch", async () => answers.shift()!);
+  const outcome = fetchAndMapCpsc("2026-06-01");
+  await vi.runAllTimersAsync();
+  expect((await outcome).docs.map((d) => d.sourceId)).toEqual(["10818"]);
 });
