@@ -1652,7 +1652,7 @@ export default function App() {
     screen?.kind === "remedy" ? "Remedy checklist"
     : screen?.kind === "claimReal" ? "Your claim · you review and send"
     : screen?.kind === "welcome" ? "The personal desk"
-    : screen?.kind === "claim" ? "Your approval comes first · Sample preview"
+    : screen?.kind === "claim" ? "You review it first · Sample preview"
     : "Sample workflow";
 
   let dialogBody: ReactNode = null;
@@ -1668,7 +1668,7 @@ export default function App() {
         <ol className="sample-timeline">
           <li><span>01</span><div><strong>Add what you own</strong><small>A photo, pasted text or a forwarded receipt becomes the items on your desk.</small></div></li>
           <li><span>02</span><div><strong>We watch for a match</strong><small>A relevant recall becomes an actionable alert.</small></div></li>
-          <li><span>03</span><div><strong>Review and approve your claim</strong><small>You stay in control of what gets sent.</small></div></li>
+          <li><span>03</span><div><strong>Review and send your claim</strong><small>We draft it from the notice. You send it from your own email.</small></div></li>
         </ol>
         <div className="dialog-actions">
           <button className="button button--orange" onClick={openDesk()}>{signedIn ? "Open my desk" : "Create my desk"} <Arrow /></button>
@@ -1700,9 +1700,9 @@ export default function App() {
           <p>I am requesting assistance with this recall. Please confirm the next steps for verifying my unit and receiving the {remedyWord}.</p>
           <p>I can provide purchase and product-label photos for review.</p>
         </div>
-        <p className="dialog-muted">On your own desk, you confirm the matching model and provide the evidence the manufacturer requires before approving your claim.</p>
+        <p className="dialog-muted">On your own desk, you confirm the matching model and add the evidence the manufacturer requires before you send your claim.</p>
         <div className="dialog-actions">
-          <button className="button button--orange" onClick={open("approve")}>Preview approval <Arrow /></button>
+          <button className="button button--orange" onClick={open("approve")}>See what happens next <Arrow /></button>
           <button className="button button--outline" onClick={openDesk()}>Open my desk</button>
         </div>
       </>
@@ -1712,8 +1712,8 @@ export default function App() {
       <div className="approved-state">
         <svg className="approved-icon" aria-hidden="true"><use href="#i-check" /></svg>
         <h2 id="dialog-title">You're in control.</h2>
-        <p>Approval previewed. No claim was sent.</p>
-        <p className="dialog-muted">On your desk, an approved claim and the manufacturer's replies appear on your claim timeline.</p>
+        <p>That was a preview. No claim was sent.</p>
+        <p className="dialog-muted">On your desk, you review the draft, send it from your own email, and keep each step on your claim timeline. The company replies to you directly.</p>
         <div className="dialog-actions" style={{ justifyContent: "center" }}>
           <button className="button button--orange" onClick={close}>Back to recalls <Arrow /></button>
         </div>
@@ -1851,7 +1851,7 @@ export default function App() {
                 <div className="hero-copy">
                   <p className="eyebrow"><span className="orange-square" aria-hidden="true" />A little less to worry about</p>
                   <h1 id="hero-heading"><span>You bought it.</span><span>We watch it.</span></h1>
-                  <p className="hero-description">Recall alerts for the things you own. Add a receipt — photo, paste or email. We watch for recalls and prepare your claim for approval.</p>
+                  <p className="hero-description">Recall alerts for the things you own. Add a receipt — photo, paste or email. We watch for recalls and draft your claim, ready to send.</p>
                   <div className="hero-ctas">
                     <button className="button button--orange" onClick={open("welcome")}>Watch my purchases <Arrow /></button>
                     <a className="text-link" href="#recalls">Browse recalls <svg className="arrow" aria-hidden="true"><use href="#i-down" /></svg></a>
