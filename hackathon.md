@@ -12,7 +12,7 @@
 - **Auth:** Convex Auth
 - **AI models:** gpt-5.6-luna (receipt extraction incl. vision, match adjudication, remedy extraction, claim drafting; terra staged for escalation)
 - **Started:** 2026-08-30T06:30:40Z
-- **Last updated:** 2026-12-09T19:43:18Z
+- **Last updated:** 2026-12-09T20:18:49Z
 
 ## What this is
 
@@ -141,7 +141,7 @@ Operational notes that came out of running it, not reading about it: the free ti
 
 ## LLM cost table
 
-All OpenAI calls go through `ai.ts callStructured`: strict JSON schema, one retry on a malformed *completed* response, one retry with doubled output budget on truncation, then flagged for human review. The guard halts at **$5/day and $70 total** (code), under the hackathon's $75 hard ceiling, and every call books `inputTokens`, `outputTokens` and `costUsd` in the same mutation that updates the budget singleton.
+All OpenAI calls go through `ai.ts callStructured`: strict JSON schema, one retry on a malformed *completed* response, one retry with doubled output budget on truncation, then flagged for human review. The guard halted at **$5/day and $70 total** (code), under the hackathon's $75 hard ceiling (since 2026-12-09 it halts at $5 a day and $50 a calendar month; see the log), and every call books `inputTokens`, `outputTokens` and `costUsd` in the same mutation that updates the budget singleton.
 
 Ledger as of 2026-09-22 (dev deployment, where every receipt, match and claim in this log ran; the production ledger is empty, see the next section):
 
@@ -372,3 +372,12 @@ The JSON API and the MCP endpoint are free and keyless, so before the launch pos
 Two things the dev deployment taught. Which header names the caller: only `cf-connecting-ip`, which Cloudflare sets itself (a request arriving with one is refused with 403, and a forged `x-forwarded-for` is replaced). And the first version failed open the wrong way: 40 simultaneous requests from one address made the counter's write conflict, the error was treated as "let it through", and only 12 of 300 were refused. A conflict now retries briefly and then counts as over the limit: 164 of 300 refused (the 136 served are the 120 allowance plus what refilled in those eight seconds), while a client sending ten at a time is not refused at all.
 
 Verified on production: API and MCP answers carry the headers; a burst is refused with the documented 429; three requests from an outside network were answered in full while the test machine's own allowance was exhausted, so callers do not share one; the home page, recall pages, sitemap, feed and robots.txt carry no limit. 290 tests pass.
+
+### 2026-12-09 - 19736de (the owner's three decisions: a monthly AI cap, the company on the legal pages, a refund tool)
+The AI spending guard was a hackathon rule: stop every model call at $70 of total spend, ever. With paying subscribers that would have stopped matching for good, so by the owner's decision it is now $50 a calendar month with the $5-a-day cap kept (`convex/ai.ts`). The budget row carries the month and its spend; a row written before the change has no month, so its month is added up from the usage ledger until the next recorded call stores it. The running total is kept for the record and halts nothing.
+
+The legal pages now say who is behind the product: Recall Desk is a product of Four30 LLC, a company in Connecticut. The terms gained a governing-law section, the privacy policy says who is responsible for the data, and the footer, About page, llms.txt and the Organization record carry the owner (legal name and state only). The 14-day refund promise stands.
+
+Two owner tools in `convex/billing.ts`, both internal: `listSubscribers` shows every Stripe subscription without names or addresses, and `refundSubscription` gives back the one payment made on a subscription. It reports without changing anything unless told to confirm, handles only a customer with exactly one successful, unrefunded payment, and runs its steps in the order that is safe to stop at (keep the desk on Plus as a gift, then the refund, then stop the renewal). Used once, on the owner's word, for the owner's own $5 test payment: the dry run named one $5.00 payment, the real run refunded it, and reading it back from Stripe shows it refunded and the subscription set to end with the period it had paid for.
+
+Verified on production: the budget query reports the day, the month and the total; the terms, privacy, About and home pages and llms.txt carry the new text and validate with no errors or warnings. 301 tests pass.
