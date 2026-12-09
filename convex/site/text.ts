@@ -262,12 +262,23 @@ export function seoTitle(
   // FSIS files an expanded recall under the original headline and number
   // plus "EXP": say so, or the two pages would carry the same title.
   const expanded = /exp/i.test(recall.sourceId);
-  const dated = [
-    ...(expanded ? [`${what} (expanded ${month})`, `${what} (expanded ${year})`] : []),
-    `${what} (${month})`,
-    `${what} (${year})`,
+  const tails = [
+    ...(expanded ? [` (expanded ${month})`, ` (expanded ${year})`] : []),
+    ` (${month})`,
+    ` (${year})`,
   ];
-  return brandedTitle(dated.find((c) => c.length <= TITLE_MAX) ?? what, siteName);
+  // The whole headline with a date when both fit. Failing that, the headline
+  // without its closing "Products" (FSIS ends most of them that way) with a
+  // date. A headline too long to show in full is cut to leave room for the
+  // date, since it is being cut either way.
+  const shorter = what.replace(/\s+Products?$/i, "");
+  for (const lead of shorter === what ? [what] : [what, shorter]) {
+    const tail = tails.find((t) => lead.length + t.length <= TITLE_MAX);
+    if (tail !== undefined) return brandedTitle(`${lead}${tail}`, siteName);
+  }
+  if (what.length <= TITLE_MAX) return brandedTitle(what, siteName);
+  const tail = tails[tails.length - 2];
+  return `${fitWords(what, TITLE_MAX - tail.length)}${tail}`;
 }
 
 /**
