@@ -526,4 +526,31 @@ describe("the stored page row", () => {
       { key: "2026-10", newest: Date.UTC(2026, 9, 20) },
     ]);
   });
+
+  test("a year's sitemap file is dated by the newest change to any page in it", async () => {
+    const t = convexTest(schema, modules);
+    const year = { start: Date.UTC(2026, 0, 1), end: Date.UTC(2027, 0, 1) };
+    expect(await t.query(internal.site.data.newestChange, year)).toBeNull();
+    const edited = Date.UTC(2026, 11, 9, 7);
+    await t.run(async (ctx) => {
+      const insert = async (i: number, publishedAt: number, updatedAt: number, twin: boolean) => {
+        const recallId = await ctx.db.insert("recalls", {
+          source: "cpsc", sourceId: String(i), url: "https://www.cpsc.gov/x", title: "t", description: "", brandNames: [],
+          productDesc: "", upcs: [], hazard: "", remedySummary: "", remedyOptions: [], publishedAt, lastSeenAt: 1,
+          contentHash: "h", status: "active",
+        });
+        await ctx.db.insert("recallPages", {
+          recallId, slug: `s-${i}`, source: "cpsc", title: "t", status: "active", publishedAt, updatedAt,
+          ...(twin ? { twinOf: recallId } : {}),
+        });
+      };
+      // An old notice edited today outranks a newer notice never touched.
+      await insert(1, Date.UTC(2026, 5, 11), edited, false);
+      await insert(2, Date.UTC(2026, 11, 3), Date.UTC(2026, 11, 3), false);
+      // A copy that is not a page does not count; nor does another year.
+      await insert(3, Date.UTC(2026, 8, 17), edited + 1000, true);
+      await insert(4, Date.UTC(2025, 8, 17), edited + 2000, false);
+    });
+    expect(await t.query(internal.site.data.newestChange, year)).toBe(edited);
+  });
 });

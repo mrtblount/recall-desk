@@ -592,6 +592,25 @@ export const sitemapRange = internalQuery({
   },
 });
 
+/** The newest change among the pages published in [start, end): the lastmod
+ * of that year's sitemap file. Null when the range has no pages. */
+export const newestChange = internalQuery({
+  args: { start: v.number(), end: v.number() },
+  returns: v.union(v.number(), v.null()),
+  handler: async (ctx, args) => {
+    const rows = await ctx.db
+      .query("recallPages")
+      .withIndex("by_publishedAt", (q) => q.gte("publishedAt", args.start).lt("publishedAt", args.end))
+      .take(8000);
+    let newest: number | null = null;
+    for (const row of kept(rows)) {
+      const at = Math.max(row.updatedAt, row.publishedAt);
+      if (newest === null || at > newest) newest = at;
+    }
+    return newest;
+  },
+});
+
 /**
  * The months that actually have recalls, newest first ("2026-12", …). Old
  * agency data is sparse (whole years are empty), and an archive or a sitemap

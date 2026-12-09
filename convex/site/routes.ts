@@ -354,12 +354,27 @@ export function registerSiteRoutes(http: HttpRouter): void {
     method: "GET",
     handler: secure(async (ctx, req) => {
       const site = siteCtx(req);
-      // One file per year that has recalls; empty years are left out.
-      const years = [...new Set((await archiveMonths(ctx)).map((key) => key.slice(0, 4)))];
-      const entries = [`<sitemap><loc>${esc(site.origin)}/sitemaps/pages.xml</loc></sitemap>`];
-      for (const year of years) {
-        entries.push(`<sitemap><loc>${esc(site.origin)}/sitemaps/recalls-${year}.xml</loc></sitemap>`);
-      }
+      // One file per year that has recalls; empty years are left out. Each
+      // entry says when anything in that file last changed, so a crawler
+      // fetches only the files that did.
+      const months: Array<{ key: string; newest: number }> = await ctx.runQuery(
+        internal.site.data.activeMonthsDated,
+        { limit: 600 },
+      );
+      const years = [...new Set(months.map((m) => m.key.slice(0, 4)))];
+      const changed: Array<number | null> = await Promise.all(
+        years.map((year) =>
+          ctx.runQuery(internal.site.data.newestChange, {
+            start: Date.UTC(Number(year), 0, 1),
+            end: Date.UTC(Number(year) + 1, 0, 1),
+          }),
+        ),
+      );
+      const entry = (path: string, lastmod: number | null) =>
+        `<sitemap><loc>${esc(site.origin)}${path}</loc>${lastmod !== null ? `<lastmod>${isoDate(lastmod)}</lastmod>` : ""}</sitemap>`;
+      // pages.xml holds the lists (new with every notice) and the fixed pages.
+      const entries = [entry("/sitemaps/pages.xml", Math.max(months[0]?.newest ?? 0, FIXED_PAGES_CHANGED))];
+      years.forEach((year, i) => entries.push(entry(`/sitemaps/recalls-${year}.xml`, changed[i])));
       return text(
         `<?xml version="1.0" encoding="UTF-8"?>\n<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${entries.join("\n")}\n</sitemapindex>\n`,
         "application/xml; charset=utf-8",
