@@ -12,7 +12,7 @@
 - **Auth:** Convex Auth
 - **AI models:** gpt-5.6-luna (receipt extraction incl. vision, match adjudication, remedy extraction, claim drafting; terra staged for escalation)
 - **Started:** 2026-08-30T06:30:40Z
-- **Last updated:** 2026-12-09T07:44:09Z
+- **Last updated:** 2026-12-09T08:04:53Z
 
 ## What this is
 
@@ -349,3 +349,6 @@ Page speed, measured at last. The measuring script loads a page in Chromium the 
 Verified: 277 tests pass. On production: the headline check reported the same two records before it was applied and nothing after; old and duplicate addresses answer 301 for the page, its markdown twin and the API; a crawl of all 2,638 live pages finds none with a problem, no two with the same title and no two with the same description; ten page types measured for speed are inside every "good" limit; the closed-notice banner no longer draws a validator warning. Not finished: the printed recall numbers. The CPSC service was down while this was written (its error reply is how the third fault was found), so CPSC pages cite "CPSC record 10818" and leave the recall-number row out until the backfill gets through.
 
 Convex features: internal actions that page through internal queries and write through the normal mutation (`convex/crawl/cpsc.ts`), an index on a derived field to catch duplicates at write time (`convex/schema.ts`), scheduled functions (the self-rescheduling backfill), HTTP actions, tests with convex-test (`convex/sitePages.test.ts`).
+
+### 2026-12-09 - 8607725 (a backfill for a service having a bad day)
+The CPSC service came back an hour later, in a state worth designing for: it answered sixteen requests in a row, then took twenty seconds a request, then stopped answering, then returned its error record again. It did confirm the two things the earlier entry had to assume: it sends "26554" for the notice's 26-554, and it has withdrawn the duplicate records it had listed (asking for one now returns nothing), so those rows will simply never get a number. The backfill in `convex/crawl/cpsc.ts` was reworked for that: a request gives up after 25 seconds and is tried three times; a record that gets no answer is left for the next run and the run goes on, stopping only after three in a row; whatever was read is stored before anything else; a run hands over to a new one after five minutes so it cannot hit the action time limit; and a failure leaves exactly one retry waiting, found by reading `_scheduled_functions`, however many times the job is started by hand. The regular two-hourly feed uses the same request helper. Verified: 281 tests pass, three of them against a stubbed service that fails always, fails for one record, and withdraws a record. Not yet verified on production: the numbers themselves, which need the service to hold still.
