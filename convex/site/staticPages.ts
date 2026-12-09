@@ -1,3 +1,4 @@
+import { REQUESTS_PER_MINUTE } from "./limits";
 import {
   FREE_ITEM_LIMIT,
   PLAN_FEATURES,
@@ -279,6 +280,17 @@ export function developersPage(site: SiteCtx): string {
 <li><strong>No write, payment or account actions.</strong> There is no endpoint or tool that creates, edits, deletes, buys or sends anything. Signing up and watching items happens only on the website, by a person.</li>
 </ul>
 
+<h2 id="rate-limits">Rate limits</h2>
+<p>Each caller may send ${REQUESTS_PER_MINUTE} requests a minute to the API, and the same again to the MCP server. The allowance refills steadily, two requests a second, so a short burst is fine. Reading every recall through the list endpoint takes about 60 requests.</p>
+<p>Every response says where you stand, so a program can slow itself down before it is refused:</p>
+<pre class="code">RateLimit-Policy: "default";q=${REQUESTS_PER_MINUTE};w=60
+RateLimit: "default";a=117;w=2
+RateLimit-Limit: ${REQUESTS_PER_MINUTE}
+RateLimit-Remaining: 117
+RateLimit-Reset: 2</pre>
+<p><code>RateLimit-Policy</code> and <code>RateLimit</code> follow the IETF's <a href="https://datatracker.ietf.org/doc/draft-ietf-httpapi-ratelimit-headers/" rel="noopener">RateLimit header fields</a> draft: <code>q</code> is the limit, <code>a</code> is how many requests are left and <code>w</code> is a number of seconds. The three shorter headers say the same thing for clients that read the older names. The last number is the seconds until your allowance is full again.</p>
+<p>A request over the limit gets <code>429 Too Many Requests</code> with a <code>Retry-After</code> header (seconds) and the error code <code>rate_limited</code>. Wait that long and send it again. Send requests a few at a time: dozens at the same instant can be refused before the allowance is spent. The pages on this site, the feeds and the sitemaps are not limited.</p>
+
 <h2 id="errors">Errors</h2>
 <p>Errors are JSON in the <a href="https://www.rfc-editor.org/rfc/rfc9457" rel="noopener">RFC 9457</a> problem format, with a stable <code>code</code> to branch on and a <code>resolution</code> that says what to change:</p>
 <pre class="code">HTTP/1.1 404 Not Found
@@ -293,7 +305,7 @@ Content-Type: application/problem+json
   "resolution": "Find the id with ${o}/api/v1/recalls?q=&lt;product&gt;: it is the \"id\" field of each result.",
   "documentation_url": "${o}/developers"
 }</pre>
-<p>Codes: <code>invalid_source</code>, <code>query_too_short</code> and <code>invalid_cursor</code> (400); <code>recall_not_found</code> and <code>not_found</code> (404).</p>
+<p>Codes: <code>invalid_source</code>, <code>query_too_short</code> and <code>invalid_cursor</code> (400); <code>recall_not_found</code> and <code>not_found</code> (404); <code>rate_limited</code> (429, see <a href="#rate-limits">rate limits</a>).</p>
 
 <h2 id="versioning">Versioning and deprecation</h2>
 <p>The version is in the path: <code>/api/v1</code>. Fields may be added to version 1; none will be removed or change meaning. If version 1 is ever retired, its responses will carry <code>Deprecation</code> and <code>Sunset</code> headers for at least 90 days first, and the date will be posted on this page. The MCP tools follow the same rule.</p>
@@ -366,7 +378,7 @@ export function mcpPage(site: SiteCtx): string {
 <div class="prose">
 <h2>Connect</h2>
 <pre class="code">${o}/mcp</pre>
-<p>Transport: streamable HTTP. Authentication: none. In Claude Code:</p>
+<p>Transport: streamable HTTP. Authentication: none. Each caller may send ${REQUESTS_PER_MINUTE} requests a minute; a request over that gets <code>429</code> with a <code>Retry-After</code> header. In Claude Code:</p>
 <pre class="code">claude mcp add --transport http recall-desk ${o}/mcp</pre>
 <p>In Claude, ChatGPT or any client that accepts a remote MCP server, add a custom connector with the address above.</p>
 <h2>Tools</h2>
@@ -400,6 +412,8 @@ export function mcpPage(site: SiteCtx): string {
 }
 
 const UPDATED = "December 8, 2026";
+/** The privacy policy gained the sentence about request counts a day later. */
+const PRIVACY_UPDATED = "December 9, 2026";
 
 const TERMS_DESCRIPTION =
   "The terms that cover your use of Recall Desk, including plans, billing, refunds and the limits of recall matching.";
@@ -480,13 +494,13 @@ export function termsPage(site: SiteCtx): string {
 }
 
 export function privacyPage(site: SiteCtx): string {
-  const body = `<p class="eyebrow">Privacy policy · Updated ${UPDATED}</p>
+  const body = `<p class="eyebrow">Privacy policy · Updated ${PRIVACY_UPDATED}</p>
 <h1 class="page-title">Your receipts stay yours.</h1>
 <div class="prose">
 <p>This policy explains what Recall Desk collects, why, and who handles it. The short version: we use what you give us to match your purchases against recalls, and for nothing else. We do not sell data and we do not run ads or tracking.</p>
 
 <h2>The public board</h2>
-<p>Browsing and searching recalls needs no account. We do not use analytics or advertising cookies. Our hosting provider keeps standard request logs (such as IP address and browser type) for security and reliability.</p>
+<p>Browsing and searching recalls needs no account. We do not use analytics or advertising cookies. Our hosting provider keeps standard request logs (such as IP address and browser type) for security and reliability. To stop one caller from overloading the free API and MCP server, we count requests against a scrambled form of the caller's network address. The address itself is not stored, and the counts are deleted every day.</p>
 
 <h2>What we collect when you create a desk</h2>
 <ul>

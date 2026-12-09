@@ -35,4 +35,9 @@ crons.interval("recover stuck claims", { minutes: 15 }, internal.claims.recoverS
 // uploads whose ingest call never came (privacy: never keep a receipt image).
 crons.interval("sweep orphaned uploads", { hours: 1 }, internal.receipts.sweepOrphanedUploads, {});
 
+// Request-limit counters for the API and the MCP endpoint only matter for a
+// minute; clearing them daily keeps the table small and keeps nothing derived
+// from a caller's address for longer than a day.
+crons.daily("clear request-limit counters", { hourUTC: 9, minuteUTC: 40 }, internal.site.limits.clear, {});
+
 export default crons;

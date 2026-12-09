@@ -1,6 +1,7 @@
 import type { Doc } from "../_generated/dataModel";
 import { FREE_ITEM_LIMIT, PLUS_PRICE_USD } from "../plans";
 import { esc, safeUrl } from "./html";
+import { REQUESTS_PER_MINUTE } from "./limits";
 import { recallPath, recallSummary, type Listed, type SiteCtx } from "./pages";
 import {
   displayTitle,
@@ -85,6 +86,31 @@ const PROBLEM_RESPONSE = (description: string) => ({
   content: { "application/problem+json": { schema: { $ref: "#/components/schemas/Problem" } } },
 });
 
+/** Sent on every API answer. The first two follow the current IETF draft
+ * (draft-ietf-httpapi-ratelimit-headers); the other three are the older
+ * names most clients already read. */
+const LIMIT_HEADERS = {
+  "RateLimit-Policy": {
+    schema: { type: "string" },
+    description: `The limit itself: "default";q=${REQUESTS_PER_MINUTE};w=60 means ${REQUESTS_PER_MINUTE} requests per 60 seconds for each caller.`,
+  },
+  RateLimit: {
+    schema: { type: "string" },
+    description: 'Where this caller stands: "default";a=<requests left>;w=<seconds until the allowance is full again>.',
+  },
+  "RateLimit-Limit": { schema: { type: "integer" }, description: "Requests allowed per minute." },
+  "RateLimit-Remaining": { schema: { type: "integer" }, description: "Requests left right now." },
+  "RateLimit-Reset": { schema: { type: "integer" }, description: "Seconds until the allowance is full again." },
+};
+
+const TOO_MANY_RESPONSE = {
+  ...PROBLEM_RESPONSE(`More than ${REQUESTS_PER_MINUTE} requests in a minute from one caller (rate_limited). Wait the number of seconds in Retry-After.`),
+  headers: {
+    ...LIMIT_HEADERS,
+    "Retry-After": { schema: { type: "integer" }, description: "Seconds to wait before the next request." },
+  },
+};
+
 const RECALL_SCHEMA = {
   type: "object",
   properties: {
@@ -131,7 +157,7 @@ export function openApi(site: SiteCtx) {
       title: "Recall Desk API",
       version: "1.0.0",
       description:
-        "Read-only access to U.S. recalls and public health alerts from the CPSC, the FDA and USDA-FSIS. No key and no authentication: every operation is public. Each record links to the official notice. Errors are RFC 9457 problem+json with a stable `code`. Version 1 will not change in a breaking way; if it is ever retired, responses will carry Deprecation and Sunset headers for at least 90 days first.",
+        `Read-only access to U.S. recalls and public health alerts from the CPSC, the FDA and USDA-FSIS. No key and no authentication: every operation is public. Each record links to the official notice. Errors are RFC 9457 problem+json with a stable \`code\`. Each caller may send ${REQUESTS_PER_MINUTE} requests a minute; every response carries RateLimit headers, and a request over the limit gets 429 with Retry-After. Version 1 will not change in a breaking way; if it is ever retired, responses will carry Deprecation and Sunset headers for at least 90 days first.`,
       contact: { url: `${site.origin}/contact?topic=api` },
     },
     servers: [{ url: site.origin }],
@@ -152,6 +178,7 @@ export function openApi(site: SiteCtx) {
           responses: {
             "200": {
               description: "A list of recalls.",
+              headers: LIMIT_HEADERS,
               content: {
                 "application/json": {
                   schema: {
@@ -165,6 +192,7 @@ export function openApi(site: SiteCtx) {
               },
             },
             "400": PROBLEM_RESPONSE("A parameter was not valid: invalid_source, query_too_short or invalid_cursor."),
+            "429": TOO_MANY_RESPONSE,
           },
         },
       },
@@ -176,9 +204,11 @@ export function openApi(site: SiteCtx) {
           responses: {
             "200": {
               description: "The recall.",
+              headers: LIMIT_HEADERS,
               content: { "application/json": { schema: { $ref: "#/components/schemas/Recall" } } },
             },
             "404": PROBLEM_RESPONSE("No recall has that id (recall_not_found)."),
+            "429": TOO_MANY_RESPONSE,
           },
         },
       },
@@ -213,8 +243,8 @@ Do not use it for vehicle, tire or car-seat recalls (use nhtsa.gov/recalls), for
 
 ## For agents
 
-- [MCP server](${o}/mcp): remote MCP over streamable HTTP, no authentication. Tools: search_recalls, get_recall, latest_recalls.
-- [JSON API](${o}/api/v1/recalls): \`GET /api/v1/recalls?q=...&source=cpsc|fda|fsis&limit=20\` and \`GET /api/v1/recalls/{id}\`. No key. CORS enabled.
+- [MCP server](${o}/mcp): remote MCP over streamable HTTP, no authentication. Tools: search_recalls, get_recall, latest_recalls. The same limit applies.
+- [JSON API](${o}/api/v1/recalls): \`GET /api/v1/recalls?q=...&source=cpsc|fda|fsis&limit=20\` and \`GET /api/v1/recalls/{id}\`. No key. CORS enabled. Each caller may send ${REQUESTS_PER_MINUTE} requests a minute; responses carry RateLimit headers, and a 429 says how long to wait in Retry-After.
 - [OpenAPI description](${o}/openapi.json)
 - [Developer docs](${o}/developers.md): endpoints, errors, permissions (read-only, public data, no key)
 - Markdown: add \`.md\` to any page address on this site, or send \`Accept: text/markdown\`.

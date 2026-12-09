@@ -5,6 +5,7 @@ import firecrawl from "@firecrawl/firecrawl-convex/convex.config";
 import workpool from "@convex-dev/workpool/convex.config.js";
 import agentmail from "@agentmail/convex/convex.config";
 import stripe from "@convex-dev/stripe/convex.config.js";
+import rateLimiter from "@convex-dev/rate-limiter/convex.config.js";
 
 // App-owned root routing: static hosting is mounted without an httpPrefix and
 // the static catch-all is registered LAST in convex/http.ts, so exact app
@@ -71,5 +72,8 @@ app.use(agentmail);
 // Billing state: customers, subscriptions, invoices and a webhook-event
 // ledger, synced from signature-verified Stripe webhooks at /stripe/webhook.
 app.use(stripe);
+// Per-caller request counters for the public JSON API and the MCP endpoint
+// (convex/site/limits.ts).
+app.use(rateLimiter);
 
 export default app;

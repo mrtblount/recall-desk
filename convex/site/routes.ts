@@ -6,6 +6,16 @@ import { atomFeed, homeMarkdown, llmsTxt, openApi, recallJson } from "./api";
 import { guidePage, GUIDES, guidesIndexPage } from "./guides";
 import { esc } from "./html";
 import { htmlToMarkdown } from "./markdown";
+import {
+  callerKey,
+  COLLIDED,
+  isWriteConflict,
+  limitHeaders,
+  LIMIT_HEADER_NAMES,
+  REQUESTS_PER_MINUTE,
+  type LimitState,
+  type Surface,
+} from "./limits";
 import { handleMcpPost, MCP_CORS } from "./mcp";
 import {
   archiveIndexPage,
@@ -125,6 +135,7 @@ const API_CORS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type, Accept",
+  "Access-Control-Expose-Headers": LIMIT_HEADER_NAMES,
   "Access-Control-Max-Age": "86400",
 };
 
@@ -173,6 +184,68 @@ function problem(
     },
   );
 }
+
+/** How many times a request tries to be counted before it is refused. */
+const COUNT_ATTEMPTS = 4;
+
+/**
+ * Counts a request to the API or the MCP endpoint against its caller and
+ * refuses it when the caller is over the limit (convex/site/limits.ts).
+ * Every answer says where the caller stands, so a client can slow itself
+ * down before it is refused.
+ *
+ * A request with no caller address, or a counter that fails for a reason
+ * of its own, is let through without the headers: this guards against one
+ * caller hammering the service, and must never be the reason the service is
+ * down. The one failure that refuses is a caller's own simultaneous
+ * requests colliding on the counter (see isWriteConflict).
+ */
+function limited(surface: Surface, refuse: (site: SiteCtx, state: LimitState) => Response, handler: Handler): Handler {
+  return async (ctx, req) => {
+    const caller = await callerKey(req);
+    if (caller === null) return await handler(ctx, req);
+    let state: LimitState = COLLIDED;
+    // A few requests arriving together from one caller collide on the
+    // counter; a short, uneven wait lets each be counted in turn. A caller
+    // sending dozens at once still collides after that and is refused.
+    for (let attempt = 1; attempt <= COUNT_ATTEMPTS; attempt++) {
+      try {
+        state = await ctx.runMutation(internal.site.limits.take, { surface, caller });
+        break;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (!isWriteConflict(message)) {
+          console.warn(`request limit skipped on ${surface}: ${message}`);
+          return await handler(ctx, req);
+        }
+        if (attempt < COUNT_ATTEMPTS) await new Promise((resolve) => setTimeout(resolve, 40 + Math.random() * 120));
+      }
+    }
+    const response = state.ok ? await handler(ctx, req) : refuse(siteCtx(req), state);
+    for (const [name, value] of Object.entries(limitHeaders(state))) response.headers.set(name, value);
+    return response;
+  };
+}
+
+const tooManyForApi = (site: SiteCtx, state: LimitState): Response =>
+  problem(
+    site, 429, "rate_limited", "Too many requests",
+    `The limit is ${REQUESTS_PER_MINUTE} requests a minute for each caller.`,
+    `Wait ${state.resetSeconds} second${state.resetSeconds === 1 ? "" : "s"} (the Retry-After header) and send the request again.`,
+  );
+
+const tooManyForMcp = (_site: SiteCtx, state: LimitState): Response =>
+  new Response(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: null,
+      error: {
+        code: -32000,
+        message: `Too many requests: the limit is ${REQUESTS_PER_MINUTE} a minute for each caller. Retry in ${state.resetSeconds} second${state.resetSeconds === 1 ? "" : "s"}.`,
+      },
+    }),
+    { status: 429, headers: { "Content-Type": "application/json", "Cache-Control": "no-store", ...MCP_CORS } },
+  );
 
 function wantsJson(req: Request): boolean {
   const accept = (req.headers.get("accept") ?? "").toLowerCase();
@@ -677,7 +750,7 @@ export function registerSiteRoutes(http: HttpRouter): void {
   http.route({
     path: "/api/v1/recalls",
     method: "GET",
-    handler: secure(async (ctx, req) => {
+    handler: secure(limited("api", tooManyForApi, async (ctx, req) => {
       const site = siteCtx(req);
       const params = new URL(req.url).searchParams;
       const rawSource = params.get("source") ?? "";
@@ -723,13 +796,13 @@ export function registerSiteRoutes(http: HttpRouter): void {
           "Start again without a cursor and use next_cursor from each response.",
         );
       }
-    }),
+    })),
   });
 
   http.route({
     pathPrefix: "/api/v1/recalls/",
     method: "GET",
-    handler: secure(async (ctx, req) => {
+    handler: secure(limited("api", tooManyForApi, async (ctx, req) => {
       const site = siteCtx(req);
       const slug = decode(new URL(req.url).pathname.slice("/api/v1/recalls/".length).replace(/\/+$/, ""));
       const missing = () =>
@@ -747,7 +820,7 @@ export function registerSiteRoutes(http: HttpRouter): void {
       }
       if (page === null) return missing();
       return json(recallJson(site, { slug: page.slug, recall: page.recall }));
-    }),
+    })),
   });
 
   // ---- MCP --------------------------------------------------------------
@@ -755,7 +828,7 @@ export function registerSiteRoutes(http: HttpRouter): void {
   http.route({
     path: "/mcp",
     method: "POST",
-    handler: secure(async (ctx, req) => await handleMcpPost(ctx, siteCtx(req), req)),
+    handler: secure(limited("mcp", tooManyForMcp, async (ctx, req) => await handleMcpPost(ctx, siteCtx(req), req))),
   });
   http.route({ path: "/mcp", method: "OPTIONS", handler: preflight(MCP_CORS) });
   // No server-initiated stream and no sessions: the spec's answer is 405.

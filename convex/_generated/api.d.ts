@@ -46,6 +46,7 @@ import type * as site_data from "../site/data.js";
 import type * as site_guides from "../site/guides.js";
 import type * as site_html from "../site/html.js";
 import type * as site_indexnow from "../site/indexnow.js";
+import type * as site_limits from "../site/limits.js";
 import type * as site_markdown from "../site/markdown.js";
 import type * as site_mcp from "../site/mcp.js";
 import type * as site_pages from "../site/pages.js";
@@ -100,6 +101,7 @@ declare const fullApi: ApiFromModules<{
   "site/guides": typeof site_guides;
   "site/html": typeof site_html;
   "site/indexnow": typeof site_indexnow;
+  "site/limits": typeof site_limits;
   "site/markdown": typeof site_markdown;
   "site/mcp": typeof site_mcp;
   "site/pages": typeof site_pages;
@@ -143,4 +145,5 @@ export declare const components: {
   llmPool: import("@convex-dev/workpool/_generated/component.js").ComponentApi<"llmPool">;
   agentmail: import("@agentmail/convex/_generated/component.js").ComponentApi<"agentmail">;
   stripe: import("@convex-dev/stripe/_generated/component.js").ComponentApi<"stripe">;
+  rateLimiter: import("@convex-dev/rate-limiter/_generated/component.js").ComponentApi<"rateLimiter">;
 };

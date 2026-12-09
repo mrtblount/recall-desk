@@ -1,6 +1,7 @@
 import { internal } from "../_generated/api";
 import type { ActionCtx } from "../_generated/server";
 import { recallJson, recallLine } from "./api";
+import { LIMIT_HEADER_NAMES } from "./limits";
 import { recallMarkdown, type Listed, type SiteCtx } from "./pages";
 import { isLiveSource, LIVE_SOURCES } from "./text";
 
@@ -216,6 +217,7 @@ export const MCP_CORS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type, Accept, Authorization, Mcp-Session-Id, Mcp-Protocol-Version, Last-Event-ID",
+  "Access-Control-Expose-Headers": LIMIT_HEADER_NAMES,
   "Access-Control-Max-Age": "86400",
 };
 
