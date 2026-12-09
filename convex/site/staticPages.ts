@@ -5,7 +5,7 @@ import {
   PLUS_ITEM_LIMIT,
   PLUS_PRICE_USD,
 } from "../plans";
-import { esc, renderPage, REPO_URL, SITE_NAME, type PageMeta } from "./html";
+import { esc, OWNER_NAME, OWNER_STATE, renderPage, REPO_URL, SITE_NAME, type PageMeta } from "./html";
 import { breadcrumbs, ORG, webPage, type SiteCtx } from "./pages";
 import { brandedTitle } from "./text";
 
@@ -200,7 +200,7 @@ export function aboutPage(site: SiteCtx, stats: { recallsTracked: number }): str
 <h2>The public recall board</h2>
 <p>You do not need an account to use the board. It holds ${stats.recallsTracked.toLocaleString("en-US")} official notices and is searchable by product, brand or model. <a href="/recalls">Browse the latest recalls</a>.</p>
 <h2>What it is built on</h2>
-<p>Recall Desk is an independent, one-person project. The source code is public on <a href="${REPO_URL}" rel="noopener">GitHub</a>, including the build log.</p>
+<p>Recall Desk is an independent project, built and run by one person. It is owned by ${OWNER_NAME}, a company in ${OWNER_STATE}. The source code is public on <a href="${REPO_URL}" rel="noopener">GitHub</a>, including the build log.</p>
 </div>
 <section class="section" aria-labelledby="about-faq"><h2 id="about-faq">Common questions</h2>${faqBlock(ABOUT_FAQ)}</section>
 <div class="actions"><a class="btn btn--orange" href="/#desk">Create my desk</a><a class="btn btn--outline" href="/pricing">See pricing</a></div>`;
@@ -411,9 +411,13 @@ export function mcpPage(site: SiteCtx): string {
   );
 }
 
+/** The refund policy has not changed since launch. */
 const UPDATED = "December 8, 2026";
-/** The privacy policy gained the sentence about request counts a day later. */
+/** A day later the privacy policy gained the sentence about request counts,
+ * and both it and the terms gained the company that owns Recall Desk; the
+ * terms also gained their governing law. */
 const PRIVACY_UPDATED = "December 9, 2026";
+const TERMS_UPDATED = "December 9, 2026";
 
 const TERMS_DESCRIPTION =
   "The terms that cover your use of Recall Desk, including plans, billing, refunds and the limits of recall matching.";
@@ -425,10 +429,10 @@ const CONTACT_DESCRIPTION =
   "Contact Recall Desk about your account, billing, business plans, privacy requests or a recall page that looks wrong.";
 
 export function termsPage(site: SiteCtx): string {
-  const body = `<p class="eyebrow">Terms of service · Updated ${UPDATED}</p>
+  const body = `<p class="eyebrow">Terms of service · Updated ${TERMS_UPDATED}</p>
 <h1 class="page-title">Terms of service</h1>
 <div class="prose">
-<p>These terms cover your use of Recall Desk at recalldesk.store. By using the site or creating a desk, you agree to them.</p>
+<p>These terms cover your use of Recall Desk at recalldesk.store. Recall Desk is a product of ${OWNER_NAME}, a company in ${OWNER_STATE}, United States. In these terms, “we”, “us” and “Recall Desk” mean ${OWNER_NAME}. By using the site or creating a desk, you agree to them.</p>
 
 <h2>What Recall Desk does</h2>
 <p>Recall Desk collects recall notices published by U.S. federal agencies (the CPSC, the FDA and USDA-FSIS), shows them on a public board, and compares them with the items you add to your desk. When a recall appears to match something you own, it emails you and shows you the remedy information from the notice.</p>
@@ -474,8 +478,11 @@ export function termsPage(site: SiteCtx): string {
 <h2>Changes to these terms</h2>
 <p>If we make a material change, we will post it here and email account holders before it takes effect.</p>
 
+<h2>Governing law</h2>
+<p>These terms are governed by the laws of the State of ${OWNER_STATE}, United States, without regard to its conflict-of-law rules. Disputes will be heard in the state or federal courts located in ${OWNER_STATE}, unless the consumer-protection law where you live gives you the right to bring a claim there.</p>
+
 <h2>Contact</h2>
-<p>Questions about these terms: <a href="/contact">contact us</a>.</p>
+<p>Questions about these terms: <a href="/contact">contact us</a>. Recall Desk is operated by ${OWNER_NAME}, ${OWNER_STATE}, United States.</p>
 </div>`;
   return renderPage(
     {
@@ -546,7 +553,7 @@ export function privacyPage(site: SiteCtx): string {
 <p>If this policy changes in a way that matters, we will post it here and email account holders.</p>
 
 <h2>Contact</h2>
-<p>Privacy questions and requests: <a href="/contact?topic=privacy">contact us</a>.</p>
+<p>Privacy questions and requests: <a href="/contact?topic=privacy">contact us</a>. Recall Desk is operated by ${OWNER_NAME}, a company in ${OWNER_STATE}, United States, which is responsible for the information described in this policy.</p>
 </div>`;
   return renderPage(
     {

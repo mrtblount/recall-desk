@@ -1,6 +1,6 @@
 import type { Doc } from "../_generated/dataModel";
 import { FREE_ITEM_LIMIT, PLUS_PRICE_USD } from "../plans";
-import { esc, safeUrl } from "./html";
+import { esc, OWNER_NAME, OWNER_STATE, safeUrl } from "./html";
 import { REQUESTS_PER_MINUTE } from "./limits";
 import { recallPath, recallSummary, type Listed, type SiteCtx } from "./pages";
 import {
@@ -226,7 +226,7 @@ export function llmsTxt(
 
 > Recall Desk tracks U.S. product, food and drug recalls from three federal agencies (CPSC, FDA, USDA-FSIS) and matches them against the things a person owns. The public recall board, API and MCP server are free and need no account. Every recall page shows the agency's own notice text and links to the official source; nothing is AI-generated.
 
-Recall Desk is an independent service, not a government site. ${data.recallsTracked.toLocaleString("en-US")} notices are tracked. The CPSC feed is checked every 2 hours, USDA-FSIS every 6 hours and the FDA every 12 hours. Vehicle recalls (NHTSA) are not covered.
+Recall Desk is an independent service, not a government site. It is a product of ${OWNER_NAME}, a company in ${OWNER_STATE}, United States. ${data.recallsTracked.toLocaleString("en-US")} notices are tracked. The CPSC feed is checked every 2 hours, USDA-FSIS every 6 hours and the FDA every 12 hours. Vehicle recalls (NHTSA) are not covered.
 
 ## When to use Recall Desk
 

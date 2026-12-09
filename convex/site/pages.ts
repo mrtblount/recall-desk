@@ -1,6 +1,6 @@
 import type { Doc } from "../_generated/dataModel";
 import { FREE_ITEM_LIMIT } from "../plans";
-import { esc, LOGO, paragraphs, renderPage, safeUrl, SHARE_CARD, SITE_NAME, type PageMeta } from "./html";
+import { esc, LOGO, OWNER_NAME, paragraphs, renderPage, safeUrl, SHARE_CARD, SITE_NAME, type PageMeta } from "./html";
 import {
   brandedTitle,
   displayTitle,
@@ -51,6 +51,11 @@ const AGENCY_URL: Record<Source, string> = {
 export const ORG = (origin: string) => ({
   "@type": "Organization",
   name: SITE_NAME,
+  // Recall Desk is a product name; the company behind it is the legal name.
+  legalName: OWNER_NAME,
+  // The state is all that is published. Add a street address here only if
+  // Tony gives one for publication.
+  address: { "@type": "PostalAddress", addressRegion: "CT", addressCountry: "US" },
   url: origin,
   logo: {
     "@type": "ImageObject",

@@ -9,6 +9,10 @@
  */
 
 export const SITE_NAME = "Recall Desk";
+/** The company that owns Recall Desk, and where it is (Tony, 2026-12-09).
+ * Named on the legal pages, the footer and the Organization record. */
+export const OWNER_NAME = "Four30 LLC";
+export const OWNER_STATE = "Connecticut";
 
 /** The site's own link-preview image (public/og.png). */
 export const SHARE_CARD = {
@@ -275,7 +279,7 @@ function footer(): string {
 <li><a href="${REPO_URL}" rel="noopener">Source on GitHub</a></li>
 </ul></nav>
 </div>
-<p class="legal">Recall Desk is an independent service and is not affiliated with or endorsed by the CPSC, FDA or USDA. Recall information comes from official government sources; always confirm details on the official notice. <a href="/terms">Terms</a> · <a href="/privacy">Privacy</a> · <a href="/refunds">Refunds</a></p>
+<p class="legal">Recall Desk is a product of ${OWNER_NAME}. It is an independent service and is not affiliated with or endorsed by the CPSC, FDA or USDA. Recall information comes from official government sources; always confirm details on the official notice. <a href="/terms">Terms</a> · <a href="/privacy">Privacy</a> · <a href="/refunds">Refunds</a></p>
 </div></footer>`;
 }
 
