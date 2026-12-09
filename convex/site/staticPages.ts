@@ -250,8 +250,8 @@ export function developersPage(site: SiteCtx): string {
 <pre class="code">{
   "data": [
     {
-      "id": "acme-recalls-example-strollers-due-to-fall-hazard-cpsc-10949",
-      "url": "${o}/recalls/acme-recalls-example-strollers-due-to-fall-hazard-cpsc-10949",
+      "id": "acme-recalls-example-strollers-cpsc-10949",
+      "url": "${o}/recalls/acme-recalls-example-strollers-cpsc-10949",
       "title": "Acme Recalls Example Strollers Due to Fall Hazard",
       "agency": "CPSC",
       "recall_number": "10949",
