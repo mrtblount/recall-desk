@@ -5,16 +5,24 @@ import {
   internalAction,
   internalMutation,
   internalQuery,
+  type QueryCtx,
 } from "./_generated/server";
 
 /**
- * HARD CONSTRAINT (#7): OpenAI spend ceiling $75 total. The guard halts LLM
- * calls at $70 total (buffer) or $5/day and logs loudly. Every call goes
- * through callStructured, which checks the budget first and records usage
- * after. Never remove or raise these caps to make a test pass.
+ * The spending guard on OpenAI calls. It halts them at $5 in a day or $50 in
+ * a calendar month (UTC) and logs loudly. Every call goes through
+ * callStructured, which checks the budget first and records usage after.
+ *
+ * History: for the hackathon this was a lifetime rule, halt at $70 total
+ * under a hard $75 ceiling. Tony replaced the lifetime cap with the monthly
+ * one on 2026-12-09, once people could pay: a paid product cannot have a
+ * number after which matching stops for good. The running total is still
+ * kept, for the record only.
+ *
+ * These numbers are Tony's. Never remove or raise them to make a test pass.
  */
 export const DAILY_BUDGET_USD = 5;
-export const TOTAL_BUDGET_USD = 70;
+export const MONTHLY_BUDGET_USD = 50;
 
 /** USD per 1M tokens, standard tier, uncached input — re-verified live
  * 2026-09-14 at developers.openai.com/api/docs/pricing (luna $0.20/$1.20,
@@ -30,6 +38,24 @@ function todayUtc(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+type BudgetRow = { day: string; dayUsd: number; month?: string; monthUsd?: number; totalUsd: number };
+
+/**
+ * What has been spent in `month` (YYYY-MM) so far. A budget row written
+ * before the monthly cap existed has no month on it yet, so for that one row
+ * the month is added up from the ledger; the first call recorded afterwards
+ * stores the month and the ledger is not read again.
+ */
+async function monthSoFar(ctx: { db: QueryCtx["db"] }, budget: BudgetRow | null, month: string): Promise<number> {
+  if (budget === null) return 0;
+  if (budget.month !== undefined) return budget.month === month ? (budget.monthUsd ?? 0) : 0;
+  const rows = await ctx.db
+    .query("llmUsage")
+    .withIndex("by_day", (q) => q.gte("day", `${month}-01`).lte("day", `${month}-31`))
+    .take(5000);
+  return rows.reduce((sum, row) => sum + row.costUsd, 0);
+}
+
 export function costUsd(model: string, inputTokens: number, outputTokens: number): number {
   const price = PRICES[model] ?? PRICES["gpt-5.6-terra"];
   return (inputTokens * price.input + outputTokens * price.output) / 1_000_000;
@@ -41,20 +67,25 @@ export const budgetStatus = internalQuery({
     allowed: v.boolean(),
     reason: v.union(v.string(), v.null()),
     dayUsd: v.number(),
+    monthUsd: v.number(),
     totalUsd: v.number(),
   }),
   handler: async (ctx) => {
     const budget = await ctx.db.query("llmBudget").unique();
     const day = todayUtc();
     const dayUsd = budget !== null && budget.day === day ? budget.dayUsd : 0;
+    const monthUsd = await monthSoFar(ctx, budget, day.slice(0, 7));
     const totalUsd = budget?.totalUsd ?? 0;
-    if (totalUsd >= TOTAL_BUDGET_USD) {
-      return { allowed: false, reason: `TOTAL LLM budget exhausted ($${totalUsd.toFixed(2)} >= $${TOTAL_BUDGET_USD})`, dayUsd, totalUsd };
+    const spent = { dayUsd, monthUsd, totalUsd };
+    if (monthUsd >= MONTHLY_BUDGET_USD) {
+      const reason = `monthly LLM budget exhausted ($${monthUsd.toFixed(2)} >= $${MONTHLY_BUDGET_USD})`;
+      return { allowed: false, reason, ...spent };
     }
     if (dayUsd >= DAILY_BUDGET_USD) {
-      return { allowed: false, reason: `daily LLM budget exhausted ($${dayUsd.toFixed(2)} >= $${DAILY_BUDGET_USD})`, dayUsd, totalUsd };
+      const reason = `daily LLM budget exhausted ($${dayUsd.toFixed(2)} >= $${DAILY_BUDGET_USD})`;
+      return { allowed: false, reason, ...spent };
     }
-    return { allowed: true, reason: null, dayUsd, totalUsd };
+    return { allowed: true, reason: null, ...spent };
   },
 });
 
@@ -69,6 +100,11 @@ export const recordUsage = internalMutation({
   handler: async (ctx, args) => {
     const usd = costUsd(args.model, args.inputTokens, args.outputTokens);
     const day = todayUtc();
+    const month = day.slice(0, 7);
+    const budget = await ctx.db.query("llmBudget").unique();
+    // Read the month so far before this call joins the ledger, or a row
+    // from before the monthly cap would count this call twice.
+    const monthBefore = await monthSoFar(ctx, budget, month);
     await ctx.db.insert("llmUsage", {
       day,
       model: args.model,
@@ -77,13 +113,14 @@ export const recordUsage = internalMutation({
       outputTokens: args.outputTokens,
       costUsd: usd,
     });
-    const budget = await ctx.db.query("llmBudget").unique();
     if (budget === null) {
-      await ctx.db.insert("llmBudget", { day, dayUsd: usd, totalUsd: usd });
+      await ctx.db.insert("llmBudget", { day, dayUsd: usd, month, monthUsd: usd, totalUsd: usd });
     } else {
       await ctx.db.patch("llmBudget", budget._id, {
         day,
         dayUsd: (budget.day === day ? budget.dayUsd : 0) + usd,
+        month,
+        monthUsd: monthBefore + usd,
         totalUsd: budget.totalUsd + usd,
       });
     }
@@ -119,10 +156,10 @@ function isTransientStatus(status: number): boolean {
  *   then TerminalExtractionError (identical input would truncate forever —
  *   review finding: blind retries were 6x-billing deterministic failures)
  * - refusal: TerminalExtractionError
- * - budget guard: BudgetHaltError (recoverable after the daily reset)
+ * - budget guard: BudgetHaltError (recoverable after the daily reset, or at
+ *   the start of the next month when the monthly cap was the one reached)
  * Concurrency note: the guard is check-then-spend across <=3 parallel pool
- * actions; worst-case overshoot is ~3 small calls, which the $5 gap between
- * TOTAL_BUDGET_USD and the hard $75 ceiling absorbs many times over. */
+ * actions; worst-case overshoot is ~3 small calls, a few cents at most. */
 export async function callStructured(
   ctx: { runQuery: Function; runMutation: Function },
   call: StructuredCall,

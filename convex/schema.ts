@@ -344,6 +344,11 @@ export default defineSchema({
   llmBudget: defineTable({
     day: v.string(),
     dayUsd: v.number(),
+    /** YYYY-MM (UTC) and what was spent in it. Absent on a row written
+     * before the monthly cap (2026-12-09); see monthSoFar in ai.ts. */
+    month: v.optional(v.string()),
+    monthUsd: v.optional(v.number()),
+    /** Everything ever spent. Kept for the record; nothing is capped on it. */
     totalUsd: v.number(),
   }),
 
