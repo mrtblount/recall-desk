@@ -39,6 +39,7 @@ import type * as recalls from "../recalls.js";
 import type * as receipts from "../receipts.js";
 import type * as remedy from "../remedy.js";
 import type * as remedySanitize from "../remedySanitize.js";
+import type * as signInThrottle from "../signInThrottle.js";
 import type * as site_api from "../site/api.js";
 import type * as site_contact from "../site/contact.js";
 import type * as site_data from "../site/data.js";
@@ -91,6 +92,7 @@ declare const fullApi: ApiFromModules<{
   receipts: typeof receipts;
   remedy: typeof remedy;
   remedySanitize: typeof remedySanitize;
+  signInThrottle: typeof signInThrottle;
   "site/api": typeof site_api;
   "site/contact": typeof site_contact;
   "site/data": typeof site_data;

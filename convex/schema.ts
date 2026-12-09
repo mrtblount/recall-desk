@@ -75,6 +75,12 @@ export default defineSchema({
     .index("phone", ["phone"])
     .index("by_userTag", ["userTag"]),
 
+  /** One row per sign-in code emailed, kept for a day. It exists so one
+   * address cannot be sent code after code (see signInThrottle.ts). */
+  signInCodeSends: defineTable({
+    email: v.string(),
+  }).index("by_email", ["email"]),
+
   /** Data-driven crawler registry (M3+): crons iterate enabled sources. */
   feedSources: defineTable({
     key: v.string(),

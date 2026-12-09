@@ -1,7 +1,9 @@
 import { Email } from "@convex-dev/auth/providers/Email";
 import { convexAuth } from "@convex-dev/auth/server";
 import { ConvexError } from "convex/values";
-import { env, type MutationCtx } from "./_generated/server";
+import { internal } from "./_generated/api";
+import { env, type ActionCtx, type MutationCtx } from "./_generated/server";
+import { TOO_MANY_CODES } from "./signInThrottle";
 import { userTagFromSeed } from "./tags";
 
 /** Open sign-ups are capped here (Tony, 2026-09-22, at 1,000 for the
@@ -31,12 +33,27 @@ export const recallOtp = Email({
     const random = crypto.getRandomValues(new Uint32Array(1))[0];
     return String(random % 100_000_000).padStart(8, "0");
   },
-  async sendVerificationRequest({ identifier: email, token }) {
+  // Convex Auth passes the action ctx as a second argument at runtime (its
+  // own types do not say so yet), which is what lets the limit below run.
+  async sendVerificationRequest({ identifier: email, token }, maybeCtx?: unknown) {
     // Server-side identity enforcement: signIn is a public action, so client
     // normalization is bypassable — and Auth v1 stores providerAccountId
     // raw, so "Foo@x.com" would mint a duplicate account with its own tag.
     if (email !== email.trim().toLowerCase()) {
       throw new Error("email must be lowercase");
+    }
+    // Per-address limit on codes. It fails OPEN: if the check itself cannot
+    // run, the code is still sent, because a broken limiter must never be
+    // the reason nobody can sign in.
+    const ctx = maybeCtx as Pick<ActionCtx, "runMutation"> | undefined;
+    if (ctx !== undefined && typeof ctx.runMutation === "function") {
+      let allowed = true;
+      try {
+        allowed = await ctx.runMutation(internal.signInThrottle.noteCodeSend, { email });
+      } catch (error) {
+        console.warn(`sign-in code limit could not be checked: ${String(error).slice(0, 200)}`);
+      }
+      if (!allowed) throw new ConvexError(TOO_MANY_CODES);
     }
     const apiKey = env.AGENTMAIL_API_KEY;
     const inboxId = env.AGENTMAIL_OTP_INBOX_ID;
