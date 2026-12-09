@@ -12,7 +12,7 @@
 - **Auth:** Convex Auth
 - **AI models:** gpt-5.6-luna (receipt extraction incl. vision, match adjudication, remedy extraction, claim drafting; terra staged for escalation)
 - **Started:** 2026-08-30T06:30:40Z
-- **Last updated:** 2026-12-09T08:22:37Z
+- **Last updated:** 2026-12-09T09:03:37Z
 
 ## What this is
 
@@ -358,3 +358,8 @@ While it was up it confirmed the two things the earlier entry had to assume: it 
 The backfill in `convex/crawl/cpsc.ts` was reworked for all of that. A request gives up after 20 seconds; the second try adds a parameter the service ignores, so it gets a fresh answer and not the stored failure. A record that gets no answer is left for the next run, and the run waits fifteen seconds before the next record so it steps past a burst of failures. Five in a row and the run stops and comes back in ten minutes, for two days. Whatever was read is stored before anything else. A run that is working hands over to a new one after five minutes so it cannot hit the action time limit; a run that is failing never hands straight over, or a dead service would be asked without a break. Exactly one retry is ever waiting, found by reading `_scheduled_functions`, however many times the job is started by hand. The two-hourly feed uses the same request helper.
 
 Verified: 281 tests pass, four of them against a stubbed service that always fails, fails for one record, withdraws a record, or fails twice and then answers. Not verified on production: the numbers themselves. The agency's database was still down when this was written, and the job is waiting for it.
+
+### 2026-12-09 - f9f76fc (the recall numbers are in)
+The agency's database came back about two hours after it went down, and the backfill finished: 351 production records gained their printed number in one four-and-a-half-minute run, and the three it could not number are the duplicates the agency has withdrawn, confirmed from the server as well as from a laptop. Getting there took three more corrections, each from something the live service did. The parameter added to a retry had been a fixed "try=2", which the service had stored along with its failure for an hour, so the retry address now carries the time. Notices from 1998 are numbered "99003b" by the service and printed "99-003b" on the notice (one release covered several recalls), so the letter is kept. And about 550 lookups in ten minutes, production and then dev, got a 403 from the network in front of the service, which lifted within minutes; lookups are now a second and a half apart and a refusal ends the run at once.
+
+Verified on production: all 369 listed CPSC records have a number in the printed form and no two share one; the pajamas recall reads "Recall number 26-554" and the 1998 iron recall "99-003b", both matching the agency's own pages; the two notices that shared a title are now told apart by number ("Magnetic Fidget Sliders Recalled (CPSC 26-664)" and "(CPSC 26-667)"); the markdown twin and the MCP search return the same numbers; the HTML of three such pages validates with no errors or warnings; a crawl of all 2,638 pages finds no two with the same title or description (one request in that crawl failed to connect and answered 200 on three retries). 282 tests pass. The dev deployment is in the same state.
