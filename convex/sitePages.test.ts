@@ -14,6 +14,8 @@ const modules = import.meta.glob("./**/*.ts");
 
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 function doc(overrides: Record<string, unknown> = {}) {
@@ -554,5 +556,79 @@ test("a stored headline that names the wrong product is corrected, archived, and
 
   // Running it again finds nothing to do.
   expect(await t.action(internal.crawl.cpsc.reconcileStoredTitles, { apply: true })).toMatchObject({ applied: 0, fixes: [] });
+});
+
+// ---- the recall-number backfill, against a service having a bad day ----------
+
+const serviceRecord = (id: number, number: string | null) => ({
+  RecallID: id,
+  RecallNumber: number,
+  RecallDate: "2026-11-03T00:00:00",
+  Title: "Acme Recalls Example Strollers Due to Fall Hazard",
+  URL: `https://www.cpsc.gov/Recalls/2026/Acme-Recalls-Example-Strollers-Due-to-Fall-Hazard-${id}`,
+  Description: "This recall involves the example stroller.",
+  Products: [{ Name: "Acme Example Stroller", NumberOfUnits: "About 100" }],
+  Manufacturers: [{ Name: "Acme Co." }],
+  Hazards: [{ Name: "The stroller can collapse." }],
+  Remedies: [{ Name: "Stop using and contact Acme." }],
+  RemedyOptions: [{ Option: "Refund" }],
+});
+
+test("the backfill gives stored CPSC rows their printed number and leaves a withdrawn record alone", async () => {
+  const t = convexTest(schema, modules);
+  workpool.register(t, "llmPool");
+  await t.mutation(internal.recalls.upsertBatchFromCrawl, {
+    docs: [
+      doc({ sourceId: "20001", contentHash: "a", url: "https://www.cpsc.gov/Recalls/2026/A" }),
+      doc({ sourceId: "20002", contentHash: "b", url: "https://www.cpsc.gov/Recalls/2026/B" }),
+      // Other agencies are not asked about.
+      doc({ source: "fsis", sourceId: "019-2026", contentHash: "c", url: "https://www.fsis.usda.gov/x" }),
+    ],
+  });
+  const asked: string[] = [];
+  vi.stubGlobal("fetch", async (url: string) => {
+    const id = new URL(url).searchParams.get("RecallID")!;
+    asked.push(id);
+    // 20002 has been withdrawn by the service.
+    return new Response(JSON.stringify(id === "20001" ? [serviceRecord(20001, "26701")] : []), { status: 200 });
+  });
+  expect(await t.action(internal.crawl.cpsc.backfillRecallNumbers, {})).toEqual({
+    fetched: 2, numbered: 1, notFound: 1, done: true, waitingOnService: false,
+  });
+  expect(asked.sort()).toEqual(["20001", "20002"]);
+  const numbers = await t.run(async (ctx) =>
+    Object.fromEntries((await ctx.db.query("recalls").collect()).map((r) => [r.sourceId, r.recallNumber ?? null])),
+  );
+  expect(numbers).toEqual({ "20001": "26-701", "20002": null, "019-2026": null });
+  // Run again: only the withdrawn record is still asked about, and nothing changes.
+  asked.length = 0;
+  expect(await t.action(internal.crawl.cpsc.backfillRecallNumbers, {})).toMatchObject({ numbered: 0, notFound: 1, done: true });
+  expect(asked).toEqual(["20002"]);
+});
+
+test("a failing service pauses the backfill with one retry waiting, however often it is started", async () => {
+  const t = convexTest(schema, modules);
+  await t.mutation(internal.recalls.upsertBatchFromCrawl, {
+    docs: [doc({ sourceId: "20001", contentHash: "a", url: "https://www.cpsc.gov/Recalls/2026/A" })],
+  });
+  vi.useFakeTimers();
+  vi.stubGlobal(
+    "fetch",
+    async () =>
+      new Response(JSON.stringify([{ RecallID: 0, Title: "Error retrieving Recalls: The underlying provider failed on Open." }]), {
+        status: 200,
+      }),
+  );
+  const start = async () => {
+    const outcome = t.action(internal.crawl.cpsc.backfillRecallNumbers, {});
+    // Past the pauses between its three tries, well short of the 30-minute retry.
+    await vi.advanceTimersByTimeAsync(10_000);
+    return await outcome;
+  };
+  expect(await start()).toEqual({ fetched: 0, numbered: 0, notFound: 0, done: false, waitingOnService: true });
+  expect(await t.query(internal.crawl.cpsc.backfillsWaiting, {})).toBe(1);
+  // Started by hand a second time: still one retry waiting, not two.
+  expect(await start()).toMatchObject({ done: false, waitingOnService: true });
+  expect(await t.query(internal.crawl.cpsc.backfillsWaiting, {})).toBe(1);
 });
 

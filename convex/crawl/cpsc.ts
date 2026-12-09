@@ -193,12 +193,15 @@ function serviceError(rec: unknown): string | null {
  * tried up to three times, a few seconds apart, before the caller's run is
  * failed and left to its own retry.
  */
-async function serviceRecords(url: string): Promise<unknown[]> {
+async function serviceRecords(url: string, timeoutMs: number): Promise<unknown[]> {
   let failure = "no answer";
   for (let attempt = 0; attempt < 3; attempt++) {
     if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 2000 * attempt));
+    // The service can also accept a request and never answer it.
+    const gaveUp = new AbortController();
+    const timer = setTimeout(() => gaveUp.abort(), timeoutMs);
     try {
-      const res = await fetch(url);
+      const res = await fetch(url, { signal: gaveUp.signal });
       if (!res.ok) {
         failure = `CPSC API returned ${res.status}`;
         continue;
@@ -215,7 +218,11 @@ async function serviceRecords(url: string): Promise<unknown[]> {
       }
       return json;
     } catch (error) {
-      failure = `CPSC API request failed: ${String(error)}`;
+      failure = gaveUp.signal.aborted
+        ? `CPSC API did not answer in ${Math.round(timeoutMs / 1000)} seconds`
+        : `CPSC API request failed: ${String(error)}`;
+    } finally {
+      clearTimeout(timer);
     }
   }
   throw new Error(failure);
@@ -333,7 +340,7 @@ export async function fetchAndMapCpsc(
   // republished in a two-week window had RecallDates outside it).
   // A lookup that fails (also when the service says so under HTTP 200) fails
   // the run, so the feed is retried and is not recorded as checked.
-  const json = await serviceRecords(`${API_BASE}&LastPublishDateStart=${since}`);
+  const json = await serviceRecords(`${API_BASE}&LastPublishDateStart=${since}`, 60_000);
   const docs: CrawlDoc[] = [];
   let skipped = 0;
   for (const raw of json) {
@@ -529,19 +536,40 @@ export const reconcileStoredTitles = internalAction({
   },
 });
 
-const BACKFILL_FETCHES_PER_RUN = 120;
+/** One run stays well inside an action's ten minutes, however slow the
+ * service is being; the rest is handed to a new run. */
+const BACKFILL_RUN_MS = 5 * 60 * 1000;
 const BACKFILL_RETRY_MS = 30 * 60 * 1000;
 const BACKFILL_MAX_ATTEMPTS = 96;
+
+/** Runs of the backfill that are scheduled and have not started. */
+export const backfillsWaiting = internalQuery({
+  args: {},
+  returns: v.number(),
+  handler: async (ctx) => {
+    const jobs = await ctx.db.system.query("_scheduled_functions").order("desc").take(300);
+    return jobs.filter((job) => job.state.kind === "pending" && job.name.includes("backfillRecallNumbers")).length;
+  },
+});
 
 /**
  * Read the public recall number (and anything else the mapper now reads) for
  * stored CPSC rows that predate it, one record at a time by RecallID. Goes
- * through the normal upsert: an unchanged notice only gains its number. When
- * the service is failing, the run stops where it is and tries again later
- * (every 30 minutes, for two days), so it finishes by itself after an outage.
+ * through the normal upsert: an unchanged notice only gains its number.
+ *
+ * Written for a service that is having a bad day. What was read is stored
+ * before anything else happens. A run that has used five minutes hands the
+ * rest to a new run. A run stopped by a failure comes back to the same place
+ * in 30 minutes, for two days, and only one such retry is ever waiting, so
+ * starting the backfill by hand twice does not start two chains.
  */
 export const backfillRecallNumbers = internalAction({
-  args: { cursor: v.optional(v.union(v.string(), v.null())), attempt: v.optional(v.number()) },
+  args: {
+    cursor: v.optional(v.union(v.string(), v.null())),
+    attempt: v.optional(v.number()),
+    /** Set on a run scheduled after a failure. */
+    retry: v.optional(v.boolean()),
+  },
   returns: v.object({
     fetched: v.number(),
     numbered: v.number(),
@@ -550,25 +578,38 @@ export const backfillRecallNumbers = internalAction({
     waitingOnService: v.boolean(),
   }),
   handler: async (ctx, args) => {
+    const started = Date.now();
     let cursor: string | null = args.cursor ?? null;
     const attempt = args.attempt ?? 0;
     let fetched = 0;
     let numbered = 0;
     let notFound = 0;
+    const tally = (done: boolean, waitingOnService: boolean) => ({ fetched, numbered, notFound, done, waitingOnService });
+    // Another retry is already waiting: one chain is enough.
+    if (args.retry === true && (await ctx.runQuery(internal.crawl.cpsc.backfillsWaiting, {})) > 0) {
+      return tally(false, true);
+    }
     for (;;) {
       const page: { missingNumbers: string[]; nextCursor: string | null } = await ctx.runQuery(
         internal.crawl.cpsc.storedRowsToRepair,
         { paginationOpts: { numItems: 40, cursor } },
       );
       const docs: CrawlDoc[] = [];
+      let outOfTime = false;
       try {
         for (const sourceId of page.missingNumbers) {
-          const json = await serviceRecords(`${API_BASE}&RecallID=${encodeURIComponent(sourceId)}`);
+          if (Date.now() - started > BACKFILL_RUN_MS) {
+            outOfTime = true;
+            break;
+          }
+          const json = await serviceRecords(`${API_BASE}&RecallID=${encodeURIComponent(sourceId)}`, 25_000);
           fetched++;
           const record = json.find(
             (raw) =>
               typeof raw === "object" && raw !== null && String((raw as Record<string, unknown>).RecallID) === sourceId,
           );
+          // A record the service no longer has (it has withdrawn duplicates
+          // before) simply stays without a number.
           const mapped = record === undefined ? null : mapRecall(record as Record<string, unknown>);
           if (mapped === null) {
             notFound++;
@@ -580,29 +621,33 @@ export const backfillRecallNumbers = internalAction({
       } catch (error) {
         // Keep what was read, then come back to this same page later.
         if (docs.length > 0) await upsertInBatches(ctx, docs, 0, 5);
-        const retry = attempt < BACKFILL_MAX_ATTEMPTS;
+        const waiting: number = await ctx.runQuery(internal.crawl.cpsc.backfillsWaiting, {});
+        const retry = attempt < BACKFILL_MAX_ATTEMPTS && waiting === 0;
         if (retry) {
           await ctx.scheduler.runAfter(BACKFILL_RETRY_MS, internal.crawl.cpsc.backfillRecallNumbers, {
             cursor,
             attempt: attempt + 1,
+            retry: true,
           });
         }
         console.warn(
-          `CPSC recall-number backfill paused (${String(error)}); ${retry ? "retrying in 30 minutes" : "giving up"}`,
+          `CPSC recall-number backfill paused after ${fetched} records (${String(error)}); ${
+            retry ? "retrying in 30 minutes" : waiting > 0 ? "a retry is already waiting" : "giving up"
+          }`,
         );
-        return { fetched, numbered, notFound, done: false, waitingOnService: true };
+        return tally(false, true);
       }
       if (docs.length > 0) await upsertInBatches(ctx, docs, 0, 5);
+      if (outOfTime) {
+        // The same page again: the rows that now have a number are no longer on it.
+        await ctx.scheduler.runAfter(0, internal.crawl.cpsc.backfillRecallNumbers, { cursor, attempt });
+        return tally(false, false);
+      }
       if (page.nextCursor === null) {
         console.log(`CPSC recall-number backfill done: fetched=${fetched} numbered=${numbered} notFound=${notFound}`);
-        return { fetched, numbered, notFound, done: true, waitingOnService: false };
+        return tally(true, false);
       }
       cursor = page.nextCursor;
-      if (fetched >= BACKFILL_FETCHES_PER_RUN) {
-        // Stay well inside one action's time limit: hand the rest to a new run.
-        await ctx.scheduler.runAfter(0, internal.crawl.cpsc.backfillRecallNumbers, { cursor, attempt });
-        return { fetched, numbered, notFound, done: false, waitingOnService: false };
-      }
     }
   },
 });
