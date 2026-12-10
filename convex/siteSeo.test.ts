@@ -442,6 +442,28 @@ test("an article's structured data always has an image, dates, an author and a p
   }
 });
 
+test("the dataset on the developers page has what Google's dataset check asks for, license included", () => {
+  const html = developersPage(site);
+  const dataset = head(html).ld.find((node) => node["@type"] === "Dataset");
+  expect(dataset).toBeDefined();
+  // Required by Google: a name, and a description of 50 to 5,000 characters.
+  expect(String(dataset.name).length).toBeGreaterThan(10);
+  expect(String(dataset.description).length).toBeGreaterThanOrEqual(50);
+  expect(String(dataset.description).length).toBeLessThanOrEqual(5000);
+  // Recommended, and reported by Search Console when absent.
+  expect(dataset.license["@type"]).toBe("CreativeWork");
+  expect(dataset.license.name).toMatch(/public domain/i);
+  expect(dataset.license.url).toMatch(/^https?:\/\/www\.usa\.gov\/publicdomain\/label\/1\.0\/$/);
+  expect(dataset.creator.name).toBeTruthy();
+  expect(dataset.isAccessibleForFree).toBe(true);
+  for (const download of dataset.distribution) {
+    expect(download.contentUrl).toMatch(/^https:\/\/www\.recalldesk\.store\//);
+    expect(download.encodingFormat).toBeTruthy();
+  }
+  // The field must say what the page says in words, not more.
+  expect(html).toContain("is in the public domain");
+});
+
 test("an official photo is the first image of the recall, with a fixed box so the page does not jump", () => {
   const html = recallPage(site, { slug: "a-cpsc-1", updatedAt: 1, recall: recall({ imageUrl: "https://www.cpsc.gov/photo.jpg" }) as never, related: [] });
   const article = head(html).ld.find((node) => node["@type"] === "Article");

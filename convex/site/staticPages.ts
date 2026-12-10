@@ -352,6 +352,16 @@ Content-Type: application/problem+json
           url: `${site.origin}/developers`,
           keywords: ["product recalls", "food recalls", "drug recalls", "CPSC", "FDA", "USDA FSIS", "consumer product safety"],
           isAccessibleForFree: true,
+          // The same statement as the "Fair use" paragraph above, in the form
+          // Google's dataset check reads. The address is the federal data
+          // catalog's identifier for U.S. government works
+          // (resources.data.gov/open-licenses) and is written with http there:
+          // it names a status, it is not a link to keep tidy.
+          license: {
+            "@type": "CreativeWork",
+            name: "U.S. Public Domain (the recall notices are works of the U.S. government)",
+            url: "http://www.usa.gov/publicdomain/label/1.0/",
+          },
           creator: ORG(site.origin),
           spatialCoverage: { "@type": "Place", name: "United States" },
           distribution: [
