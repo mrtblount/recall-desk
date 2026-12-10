@@ -213,6 +213,30 @@ async function handleMessage(
   }
 }
 
+/**
+ * Whether a GET to the MCP address gets the page about the server (true) or
+ * the 405 (false).
+ *
+ * This server opens no stream, so a client that asks for one gets the 405 the
+ * MCP spec names. Anyone who can take HTML gets the page, and that includes a
+ * visitor with no stated preference (`Accept: * / *`, or no Accept header):
+ * the address is in the sitemap, and a crawler told to read it must not get
+ * an error. A client that asks only for something else, JSON for example,
+ * still gets the 405.
+ */
+export function mcpGetShowsPage(acceptHeader: string | null): boolean {
+  const ranges = (acceptHeader ?? "")
+    .toLowerCase()
+    .split(",")
+    .map((part) => part.split(";")[0].trim())
+    .filter(Boolean);
+  if (ranges.includes("text/event-stream")) return false;
+  if (ranges.length === 0) return true;
+  return ranges.some(
+    (range) => range === "text/html" || range === "application/xhtml+xml" || range === "text/*" || range === "*/*",
+  );
+}
+
 export const MCP_CORS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "POST, OPTIONS",

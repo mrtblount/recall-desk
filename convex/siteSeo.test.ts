@@ -5,6 +5,7 @@ import { internal } from "./_generated/api";
 import schema from "./schema";
 import { GUIDES, guidePage, guidesIndexPage } from "./site/guides";
 import { htmlToMarkdown } from "./site/markdown";
+import { mcpGetShowsPage } from "./site/mcp";
 import { archiveIndexPage, archiveMonthPage, hubPage, recallPage } from "./site/pages";
 import { tidyPath } from "./site/routes";
 import {
@@ -508,6 +509,30 @@ describe("markdown twins", () => {
     expect(md).toContain("Evil\\](https://evil.example)");
     expect(md).toContain("](https://www.recalldesk.store/recalls/a-cpsc-1)");
     expect(md).not.toMatch(/<b>/);
+  });
+});
+
+describe("the MCP address opened with GET", () => {
+  test("shows its page to a browser and to Google's crawler", () => {
+    expect(mcpGetShowsPage("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")).toBe(true);
+    expect(mcpGetShowsPage("text/html,application/xhtml+xml,application/signed-exchange;v=b3,application/xml;q=0.9,*/*;q=0.8")).toBe(true);
+  });
+  test("shows its page to a crawler with no stated preference: it is in the sitemap", () => {
+    expect(mcpGetShowsPage("*/*")).toBe(true);
+    expect(mcpGetShowsPage("*/*;q=0.8")).toBe(true);
+    expect(mcpGetShowsPage("text/*")).toBe(true);
+    expect(mcpGetShowsPage("")).toBe(true);
+    expect(mcpGetShowsPage(null)).toBe(true);
+  });
+  test("answers 405 to an MCP client asking for a stream, however it asks", () => {
+    expect(mcpGetShowsPage("text/event-stream")).toBe(false);
+    expect(mcpGetShowsPage("application/json, text/event-stream")).toBe(false);
+    expect(mcpGetShowsPage("Text/Event-Stream; q=1.0, */*")).toBe(false);
+    expect(mcpGetShowsPage("text/event-stream, text/html")).toBe(false);
+  });
+  test("answers 405 to a client that asks only for something that is not a page", () => {
+    expect(mcpGetShowsPage("application/json")).toBe(false);
+    expect(mcpGetShowsPage("text/markdown")).toBe(false);
   });
 });
 

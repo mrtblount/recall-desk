@@ -16,7 +16,7 @@ import {
   type LimitState,
   type Surface,
 } from "./limits";
-import { handleMcpPost, MCP_CORS } from "./mcp";
+import { handleMcpPost, MCP_CORS, mcpGetShowsPage } from "./mcp";
 import {
   archiveIndexPage,
   archiveMonthPage,
@@ -842,9 +842,8 @@ export function registerSiteRoutes(http: HttpRouter): void {
     method: "GET",
     handler: secure(async (_ctx, req) => {
       // An MCP client opening a stream gets the 405 the spec asks for; a
-      // person (or a crawler) who opens the address gets a page about it.
-      const accept = (req.headers.get("accept") ?? "").toLowerCase();
-      if (accept.includes("text/event-stream") || !accept.includes("text/html")) return methodNotAllowed();
+      // person (or a crawler, whatever its Accept header) gets a page about it.
+      if (!mcpGetShowsPage(req.headers.get("accept"))) return methodNotAllowed();
       const response = html(mcpPage(siteCtx(req)), 200, "public, max-age=900");
       response.headers.set("Vary", "Accept");
       return response;
