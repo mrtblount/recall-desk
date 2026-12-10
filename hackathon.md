@@ -12,7 +12,7 @@
 - **Auth:** Convex Auth
 - **AI models:** gpt-5.6-luna (receipt extraction incl. vision, match adjudication, remedy extraction, claim drafting; terra staged for escalation)
 - **Started:** 2026-08-30T06:30:40Z
-- **Last updated:** 2026-12-09T20:18:49Z
+- **Last updated:** 2026-12-10T22:50:37Z
 
 ## What this is
 
@@ -381,3 +381,12 @@ The legal pages now say who is behind the product: Recall Desk is a product of F
 Two owner tools in `convex/billing.ts`, both internal: `listSubscribers` shows every Stripe subscription without names or addresses, and `refundSubscription` gives back the one payment made on a subscription. It reports without changing anything unless told to confirm, handles only a customer with exactly one successful, unrefunded payment, and runs its steps in the order that is safe to stop at (keep the desk on Plus as a gift, then the refund, then stop the renewal). Used once, on the owner's word, for the owner's own $5 test payment: the dry run named one $5.00 payment, the real run refunded it, and reading it back from Stripe shows it refunded and the subscription set to end with the period it had paid for.
 
 Verified on production: the budget query reports the day, the month and the total; the terms, privacy, About and home pages and llms.txt carry the new text and validate with no errors or warnings. 301 tests pass.
+
+### 2026-12-10 - 7900048 (Search Console's first reports)
+Google's first two reports on the site, and what each needed. "Page with redirect" listed three addresses as not indexed: the bare domain over http and https, and www over http. All three forward to `https://www.recalldesk.store/` on purpose, which is the one address meant to be indexed, so nothing was changed. What was checked before saying so: every one of the 2,638 sitemap addresses answers 200 without redirecting, all are on the canonical host, and no internal link points at a redirect.
+
+The Datasets report flagged the developers page: its Dataset record had no `license`. The page already said in words that the recall data is published by U.S. federal agencies and is in the public domain; the record now says the same with the federal data catalog's identifier for U.S. government works (`convex/site/staticPages.ts`). A new test pins the fields Google's dataset check reads, and that the field claims no more than the page does (`convex/siteSeo.test.ts`).
+
+Verified on production: the live page carries the license, the schema.org validator reports no errors or warnings for it, and the W3C validator reports none. 302 tests pass. Left alone and written up for the owner: `GET /mcp`, which is in the sitemap, answers 405 to a client that sends `Accept: */*`; Google's crawler asks for HTML and gets the page.
+
+Convex features: HTTP actions (`convex/site/routes.ts`), tests (`convex/siteSeo.test.ts`).
