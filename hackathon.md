@@ -12,7 +12,7 @@
 - **Auth:** Convex Auth
 - **AI models:** gpt-5.6-luna (receipt extraction incl. vision, match adjudication, remedy extraction, claim drafting; terra staged for escalation)
 - **Started:** 2026-08-30T06:30:40Z
-- **Last updated:** 2026-12-10T22:50:37Z
+- **Last updated:** 2026-12-10T23:27:00Z
 
 ## What this is
 
@@ -388,5 +388,12 @@ Google's first two reports on the site, and what each needed. "Page with redirec
 The Datasets report flagged the developers page: its Dataset record had no `license`. The page already said in words that the recall data is published by U.S. federal agencies and is in the public domain; the record now says the same with the federal data catalog's identifier for U.S. government works (`convex/site/staticPages.ts`). A new test pins the fields Google's dataset check reads, and that the field claims no more than the page does (`convex/siteSeo.test.ts`).
 
 Verified on production: the live page carries the license, the schema.org validator reports no errors or warnings for it, and the W3C validator reports none. 302 tests pass. Left alone and written up for the owner: `GET /mcp`, which is in the sitemap, answers 405 to a client that sends `Accept: */*`; Google's crawler asks for HTML and gets the page.
+
+Convex features: HTTP actions (`convex/site/routes.ts`), tests (`convex/siteSeo.test.ts`).
+
+### 2026-12-10 - 910066f (the MCP address answers every crawler)
+The one sitemap address that could answer a crawler with an error no longer does. `GET /mcp` showed its page only to a visitor whose request named HTML; a request with `Accept: */*` or no Accept header, which is what curl and many crawlers and link checkers send, got the 405 meant for MCP clients. The rule is now a small function (`mcpGetShowsPage`, `convex/site/mcp.ts`): a client asking for `text/event-stream` still gets the 405 the MCP spec names, a client asking only for JSON gets it too, and everyone else gets the page. By the owner's decision, on the recommendation written up earlier the same day.
+
+Verified on the dev deployment first, then on production: eight kinds of request get the answer they should, `initialize` and `tools/list` still work over POST, and a plain request to each of the 2,638 sitemap addresses now returns 200 for all of them (2,637 before). The agent-readiness scan was run again after the deploy and still scores 100. 306 tests pass, four of them new.
 
 Convex features: HTTP actions (`convex/site/routes.ts`), tests (`convex/siteSeo.test.ts`).
